@@ -100,4 +100,11 @@ export interface SessionAdapter {
    * Get directories to watch for new/changed session files.
    */
   getWatchPaths(config: LoopsConfig): string[];
+
+  /**
+   * Resolve a file path to a tool/session identity for activity tracking.
+   * Called by the activity monitor when a watched file changes.
+   * Returns null if the file is not recognized by this adapter.
+   */
+  resolveActivityPath(filePath: string): { tool: AgentTool; sessionId: string } | null;
 }

@@ -104,10 +104,8 @@ export function evaluateNudge(
     const lastFiredMs = Date.parse(state.lastNudgeGlobal.firedAt);
     const nowMs = Date.parse(state.now);
     const elapsedMinutes = (nowMs - lastFiredMs) / 60_000;
-    if (elapsedMinutes < config.globalMinIntervalMinutes) {
-      return noFire(
-        `Global rate limit: ${elapsedMinutes.toFixed(1)}m since last nudge, need ${config.globalMinIntervalMinutes}m`,
-      );
+    if (!Number.isFinite(elapsedMinutes) || elapsedMinutes < config.globalMinIntervalMinutes) {
+      return noFire('Global rate limit: timestamp unreadable or not enough time elapsed');
     }
   }
 
@@ -126,8 +124,8 @@ export function evaluateNudge(
       continue; // User is working on the urgent loop, no nudge needed
     }
 
-    // 6b: Not idle enough
-    if (loop.idleMinutes < config.urgentIdleThresholdMinutes) {
+    // 6b: Not idle enough (or NaN)
+    if (!Number.isFinite(loop.idleMinutes) || loop.idleMinutes < config.urgentIdleThresholdMinutes) {
       continue;
     }
 
@@ -138,39 +136,42 @@ export function evaluateNudge(
       const lastMs = Date.parse(lastInteractionTime);
       const nowMs = Date.parse(state.now);
       const cooldownElapsed = (nowMs - lastMs) / 60_000;
-      if (cooldownElapsed < config.cooldownMinutes) {
+      if (!Number.isFinite(cooldownElapsed) || cooldownElapsed < config.cooldownMinutes) {
         continue;
       }
     }
 
-    // 6d: Fire nudge
-    return {
-      shouldFire: true,
-      nudge: {
-        urgentLoop: {
-          tool: loop.tool,
-          sessionId: loop.sessionId,
-          projectSlug: loop.projectSlug,
-          goalSeed: loop.goalSeed,
-          idleMinutes: loop.idleMinutes,
+    // 6d: Fire if activity is ELSEWHERE (non-null, different session)
+    if (state.activityLocus) {
+      return {
+        shouldFire: true,
+        nudge: {
+          urgentLoop: {
+            tool: loop.tool,
+            sessionId: loop.sessionId,
+            projectSlug: loop.projectSlug,
+            goalSeed: loop.goalSeed,
+            idleMinutes: loop.idleMinutes,
+          },
+          activeSession: {
+            tool: state.activityLocus.tool,
+            sessionId: state.activityLocus.sessionId,
+            projectSlug: state.activityLocus.projectSlug,
+            goalSeed: state.activityLocus.goalSeed,
+          },
+          reason: `Urgent loop "${loop.projectSlug}" idle for ${loop.idleMinutes}m while activity is in "${state.activityLocus.projectSlug}"`,
         },
-        activeSession: state.activityLocus
-          ? {
-              tool: state.activityLocus.tool,
-              sessionId: state.activityLocus.sessionId,
-              projectSlug: state.activityLocus.projectSlug,
-              goalSeed: state.activityLocus.goalSeed,
-            }
-          : null,
-        reason: `Urgent loop "${loop.projectSlug}" idle for ${loop.idleMinutes}m while activity is ${
-          state.activityLocus ? `in "${state.activityLocus.projectSlug}"` : 'elsewhere'
-        }`,
-      },
-      reason: 'Urgent loop idle with activity elsewhere',
-    };
+        reason: 'Urgent loop idle with activity elsewhere',
+      };
+    }
+    // Activity unknown (null) — cannot confirm drift, skip
+    continue;
   }
 
   // Rule 7: No loop qualified
+  if (!state.activityLocus) {
+    return noFire('No activity detected — cannot confirm drift');
+  }
   return noFire('All urgent loops either active, under threshold, or on cooldown');
 }
 
@@ -185,10 +186,11 @@ export function generateHandoffNote(
     return 'No active session context available for handoff.';
   }
 
+  const clean = (s: string) => s.replace(/[\r\n\t\x00-\x1f]+/g, ' ').slice(0, 200).trim();
   const lines: string[] = [];
-  lines.push(`Tangent: ${activeSession.projectSlug}`);
+  lines.push(`Tangent: ${clean(activeSession.projectSlug)}`);
   if (activeSession.goalSeed) {
-    lines.push(`Goal: ${activeSession.goalSeed}`);
+    lines.push(`Goal: ${clean(activeSession.goalSeed)}`);
   }
   lines.push(`Parked at: ${new Date().toISOString()}`);
   lines.push('Status: work paused to return to urgent loop');

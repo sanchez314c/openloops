@@ -87,6 +87,15 @@ function verifySender(event: Electron.IpcMainInvokeEvent): void {
   }
 }
 
+/** Format minutes into human-readable duration. */
+function formatDuration(totalMin: number): string {
+  const m = Math.max(0, Math.round(totalMin));
+  if (m < 60) return m + 'm';
+  const h = m / 60;
+  if (h < 24) return h.toFixed(1) + 'h';
+  return (h / 24).toFixed(1) + 'd';
+}
+
 // Must be called before any getPath call
 app.setName('OpenLoops');
 
@@ -185,6 +194,12 @@ function buildTrayContextMenu(): Menu {
         if (nudgeConfig) {
           nudgeConfig.doNotDisturb = !nudgeConfig.doNotDisturb;
           config.nudge = nudgeConfig;
+          // Persist DND state
+          if (db) {
+            db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('dnd_enabled', ?)").run(
+              nudgeConfig.doNotDisturb ? 'true' : 'false'
+            );
+          }
         }
         tray?.setContextMenu(buildTrayContextMenu());
       },
@@ -364,6 +379,12 @@ function buildNudgeEvalState(): EvalState | null {
   const urgentLoops: EvalLoop[] = [];
 
   for (const state of urgentStates) {
+    // Skip loops with active snooze_until (Finding #1)
+    if (state.snoozeUntil) {
+      const snoozeExpiry = Date.parse(state.snoozeUntil);
+      if (Number.isFinite(snoozeExpiry) && snoozeExpiry > Date.now()) continue;
+    }
+
     const session = getSession(db, state.tool, state.sessionId, config);
     if (!session) continue;
 
@@ -418,7 +439,9 @@ function fireNudge(nudgeRequest: NudgeRequest): void {
   if (!db || !mainWindow) return;
 
   // Record in DB
-  const nudgeId = insertNudge(db, nudgeRequest.urgentLoop.tool, nudgeRequest.urgentLoop.sessionId);
+  const activeInfo = activityMonitor?.getCurrentActive();
+  const nudgeId = insertNudge(db, nudgeRequest.urgentLoop.tool, nudgeRequest.urgentLoop.sessionId,
+    activeInfo?.tool, activeInfo?.sessionId);
   activeNudgeId = nudgeId;
 
   const payload = { id: nudgeId, request: nudgeRequest };
@@ -432,7 +455,7 @@ function fireNudge(nudgeRequest: NudgeRequest): void {
   if (Notification.isSupported()) {
     const notif = new Notification({
       title: 'OpenLoops Drift Nudge',
-      body: `"${nudgeRequest.urgentLoop.projectSlug}" has been idle for ${Math.round(nudgeRequest.urgentLoop.idleMinutes)}m`,
+      body: `"${nudgeRequest.urgentLoop.projectSlug}" has been idle for ${formatDuration(nudgeRequest.urgentLoop.idleMinutes)}`,
       silent: false,
     });
     notif.on('click', () => {
@@ -462,6 +485,23 @@ function startNudgeDaemon(): void {
   const adapters = getAllAdapters();
   nudgeConfig = loadNudgeConfig();
   config.nudge = nudgeConfig;
+
+  // Restore persisted DND state (Finding #10)
+  if (db) {
+    const dndRow = db.prepare("SELECT value FROM schema_meta WHERE key = 'dnd_enabled'").get() as { value: string } | undefined;
+    if (dndRow?.value === 'true') {
+      nudgeConfig.doNotDisturb = true;
+      config.nudge = nudgeConfig;
+    }
+  }
+
+  // Sweep stale pending nudges (Finding #2)
+  if (db) {
+    const cutoff = new Date(Date.now() - 60 * 60_000).toISOString();
+    db.prepare(
+      "UPDATE nudge_history SET decision = 'dismissed', decided_at = ? WHERE decision IS NULL AND fired_at < ?"
+    ).run(new Date().toISOString(), cutoff);
+  }
 
   // Start activity monitor
   activityMonitor = new SessionActivityMonitor({
@@ -499,11 +539,13 @@ function startNudgeDaemon(): void {
 // ------------------------------------------------------------------
 function wireIpcHandlers(): void {
   // Window management — use ipcMain.on for fire-and-forget from renderer
-  ipcMain.on(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
+  ipcMain.on(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
+    verifySender(event);
     mainWindow?.minimize();
   });
 
-  ipcMain.on(IPC_CHANNELS.WINDOW_MAXIMIZE, () => {
+  ipcMain.on(IPC_CHANNELS.WINDOW_MAXIMIZE, (event) => {
+    verifySender(event);
     if (!mainWindow) return;
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize();
@@ -512,7 +554,8 @@ function wireIpcHandlers(): void {
     }
   });
 
-  ipcMain.on(IPC_CHANNELS.WINDOW_CLOSE, () => {
+  ipcMain.on(IPC_CHANNELS.WINDOW_CLOSE, (event) => {
+    verifySender(event);
     mainWindow?.close();
   });
 
@@ -558,7 +601,8 @@ function wireIpcHandlers(): void {
   });
 
   // Indexer progress
-  ipcMain.handle(IPC_CHANNELS.INDEXER_PROGRESS, async () => {
+  ipcMain.handle(IPC_CHANNELS.INDEXER_PROGRESS, async (event) => {
+    verifySender(event);
     if (!indexer) throw new Error('Indexer not initialized');
     try {
       return indexer.getProgress();
@@ -569,28 +613,31 @@ function wireIpcHandlers(): void {
   });
 
   // Start today-only indexing
-  ipcMain.handle(IPC_CHANNELS.INDEXER_START, async () => {
+  ipcMain.handle(IPC_CHANNELS.INDEXER_START, async (event) => {
+    verifySender(event);
     if (!indexer) throw new Error('Indexer not initialized');
     // Run in background, events pushed via INDEXER_EVENT
-    indexer.indexToday((event) => {
-      sendIndexerEvent(event);
+    indexer.indexToday((ev) => {
+      sendIndexerEvent(ev);
     }).catch((err) => {
       console.error('[OpenLoops] indexToday failed:', err);
     });
   });
 
   // Start full indexing
-  ipcMain.handle(IPC_CHANNELS.INDEXER_START_FULL, async () => {
+  ipcMain.handle(IPC_CHANNELS.INDEXER_START_FULL, async (event) => {
+    verifySender(event);
     if (!indexer) throw new Error('Indexer not initialized');
-    indexer.index((event) => {
-      sendIndexerEvent(event);
+    indexer.index((ev) => {
+      sendIndexerEvent(ev);
     }).catch((err) => {
       console.error('[OpenLoops] full index failed:', err);
     });
   });
 
   // Session count
-  ipcMain.handle(IPC_CHANNELS.SESSION_COUNT, async () => {
+  ipcMain.handle(IPC_CHANNELS.SESSION_COUNT, async (event) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
     try {
       return getSessionCount(db);
@@ -601,7 +648,8 @@ function wireIpcHandlers(): void {
   });
 
   // Session count by tool
-  ipcMain.handle(IPC_CHANNELS.SESSION_COUNT_BY_TOOL, async () => {
+  ipcMain.handle(IPC_CHANNELS.SESSION_COUNT_BY_TOOL, async (event) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
     try {
       return getSessionCountByTool(db);
@@ -716,53 +764,63 @@ function wireIpcHandlers(): void {
     try {
       // Handle the different decisions
       if (decision === 'park') {
-        // Generate handoff note for the active session
-        const activeInfo = activityMonitor?.getCurrentActive();
+        // Look up the nudge record for fire-time tangent identity
+        const nudgeRecord = db.prepare(
+          'SELECT active_tool, active_session_id FROM nudge_history WHERE id = ? AND decision IS NULL'
+        ).get(nudgeId) as { active_tool: string | null; active_session_id: string | null } | undefined;
+
+        if (!nudgeRecord) {
+          throw new Error(`Nudge ${nudgeId} not found or already resolved`);
+        }
+
+        // Use fire-time tangent identity (not current activity)
         let activeSession: { projectSlug: string; goalSeed: string | null } | null = null;
-        if (activeInfo) {
-          const sess = getSession(db, activeInfo.tool, activeInfo.sessionId, config);
+        if (nudgeRecord.active_tool && nudgeRecord.active_session_id) {
+          const sess = getSession(db, nudgeRecord.active_tool as import('../types.js').AgentTool, nudgeRecord.active_session_id, config);
           if (sess) {
             activeSession = { projectSlug: sess.projectSlug, goalSeed: sess.goalSeed };
           }
         }
         const handoffNote = generateHandoffNote(activeSession);
 
-        // Park the active tangent (write note to current tangent's loop state)
-        if (activeInfo) {
-          setLoopState(db, activeInfo.tool, activeInfo.sessionId, 'parked', undefined, handoffNote);
+        // Park the fire-time tangent
+        if (nudgeRecord.active_tool && nudgeRecord.active_session_id) {
+          setLoopState(db, nudgeRecord.active_tool, nudgeRecord.active_session_id, 'parked', undefined, handoffNote);
         }
 
         resolveNudge(db, nudgeId, 'park', handoffNote);
       } else if (decision === 'switch') {
-        // The active tangent becomes urgent, old urgent gets parked
-        const activeInfo = activityMonitor?.getCurrentActive();
-        if (activeInfo) {
-          setLoopState(db, activeInfo.tool, activeInfo.sessionId, 'urgent');
+        // Look up the nudge record directly by ID for the fire-time tangent
+        const nudgeRecord = db.prepare(
+          'SELECT tool, session_id, active_tool, active_session_id FROM nudge_history WHERE id = ? AND decision IS NULL'
+        ).get(nudgeId) as { tool: string; session_id: string; active_tool: string | null; active_session_id: string | null } | undefined;
+
+        if (!nudgeRecord) {
+          throw new Error(`Nudge ${nudgeId} not found or already resolved`);
         }
 
-        // Find the urgent loop from the nudge and park it (it was already urgent, now re-stack)
-        // The nudge record has the loop info; look up from history
-        const history = getNudgeHistory(db, 1);
-        if (history.length > 0) {
-          const nudgeRecord = history[0];
-          if (nudgeRecord && nudgeRecord.id === nudgeId) {
-            // The originally urgent loop stays urgent (user chose to switch to tangent)
-            // Actually: "Switch" means the tangent becomes priority, old urgent gets parked
-            setLoopState(db, nudgeRecord.tool, nudgeRecord.sessionId, 'parked');
-          }
+        // Switch uses the fire-time tangent (not current activity)
+        if (nudgeRecord.active_tool && nudgeRecord.active_session_id) {
+          setLoopState(db, nudgeRecord.active_tool, nudgeRecord.active_session_id, 'urgent');
         }
+
+        // Park the originally urgent loop
+        setLoopState(db, nudgeRecord.tool, nudgeRecord.session_id, 'parked');
 
         resolveNudge(db, nudgeId, 'switch');
       } else if (decision === 'snooze') {
+        const SNOOZE_MAX_MINUTES = 1440; // 24h
         const minutes = snoozeDurationMinutes ?? nudgeConfig.cooldownMinutes;
+        if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 1 || minutes > SNOOZE_MAX_MINUTES) {
+          throw new Error(`Invalid snoozeDurationMinutes: must be 1-${SNOOZE_MAX_MINUTES}`);
+        }
         const snoozeUntil = new Date(Date.now() + minutes * 60_000).toISOString();
         resolveNudge(db, nudgeId, 'snooze');
 
-        // The nudge itself is resolved; cooldown handles suppression
-        // But also snooze the loop state if not already snoozed
-        const history = getNudgeHistory(db, 1);
-        if (history.length > 0 && history[0]?.id === nudgeId) {
-          // Don't change loop state -- it stays urgent, nudges just pause via cooldown
+        // Snooze the loop: keep it urgent but set snooze_until so evaluator skips it
+        const nudgeRecord = db.prepare('SELECT tool, session_id FROM nudge_history WHERE id = ?').get(nudgeId) as { tool: string; session_id: string } | undefined;
+        if (nudgeRecord) {
+          setLoopState(db, nudgeRecord.tool, nudgeRecord.session_id, 'urgent', snoozeUntil);
         }
       } else if (decision === 'dismissed') {
         resolveNudge(db, nudgeId, 'dismissed');
@@ -780,6 +838,12 @@ function wireIpcHandlers(): void {
     verifySender(event);
     nudgeConfig.doNotDisturb = !nudgeConfig.doNotDisturb;
     config.nudge = nudgeConfig;
+    // Persist DND state (Finding #10)
+    if (db) {
+      db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('dnd_enabled', ?)").run(
+        nudgeConfig.doNotDisturb ? 'true' : 'false'
+      );
+    }
     tray?.setContextMenu(buildTrayContextMenu());
     return nudgeConfig.doNotDisturb;
   });

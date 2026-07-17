@@ -270,14 +270,14 @@ describe('NudgeEvaluator', () => {
       expect(result.nudge!.activeSession?.sessionId).toBe('other-session');
     });
 
-    it('fires when urgent loop idle and no activity detected', () => {
+    it('does NOT fire when no activity detected (null locus)', () => {
       const result = evaluateNudge(
         makeConfig(),
         makeState({ activityLocus: null }),
       );
-      expect(result.shouldFire).toBe(true);
-      expect(result.nudge!.activeSession).toBeNull();
-      expect(result.nudge!.reason).toContain('elsewhere');
+      // Finding #5: null locus = no confirmed drift, don't fire
+      expect(result.shouldFire).toBe(false);
+      expect(result.reason).toContain('No activity detected');
     });
   });
 

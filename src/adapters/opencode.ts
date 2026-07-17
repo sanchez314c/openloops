@@ -200,4 +200,10 @@ export class OpencodeAdapter implements SessionAdapter {
     const dbPath = this.getDbPath(config);
     return pathExists(dbPath) ? [dbPath] : [];
   }
+
+  resolveActivityPath(_filePath: string): { tool: 'opencode'; sessionId: string } | null {
+    // OpenCode uses a shared DB; cannot determine active session from file path alone.
+    // The activity monitor falls back to querying the most recently active session.
+    return null;
+  }
 }

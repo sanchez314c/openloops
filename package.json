@@ -10,6 +10,7 @@
     "build": "tsc",
     "build:ui": "tsc && mkdir -p dist/ui/renderer && cp -r src/ui/renderer/* dist/ui/renderer/",
     "start": "npm run build:ui && electron dist/ui/main.js",
+    "pretest": "node scripts/check-abi.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

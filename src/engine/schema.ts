@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import { getDbPath } from '../config.js';
 import type { LoopsConfig, LoopState, AgentTool, NudgeDecision, NudgeRecord } from '../types.js';
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const CREATE_TABLES = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -83,6 +83,8 @@ const CREATE_TABLES = `
     decision TEXT,
     decided_at TEXT,
     handoff_note TEXT,
+    active_tool TEXT,
+    active_session_id TEXT,
     FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
     CONSTRAINT valid_tool CHECK (tool IN ('claude', 'codex', 'opencode')),
     CONSTRAINT valid_decision CHECK (decision IS NULL OR decision IN ('park', 'switch', 'snooze', 'dismissed'))
@@ -142,8 +144,14 @@ export function openDatabase(config?: LoopsConfig): Database.Database {
     if (currentVersion < SCHEMA_VERSION) {
       // Wrap migration DDL + meta bump in one transaction
       const migrate = db.transaction(() => {
-        if (currentVersion >= 3) {
-          // Additive migration from v3 to v4: add nudge_history table
+        if (currentVersion >= 4) {
+          // Additive migration from v4 to v5: add active_tool and active_session_id to nudge_history
+          db.exec(`
+            ALTER TABLE nudge_history ADD COLUMN active_tool TEXT;
+            ALTER TABLE nudge_history ADD COLUMN active_session_id TEXT;
+          `);
+        } else if (currentVersion >= 3) {
+          // Additive migration from v3 to v4+v5: add nudge_history table with v5 columns
           db.exec(`
             CREATE TABLE IF NOT EXISTS nudge_history (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,6 +161,8 @@ export function openDatabase(config?: LoopsConfig): Database.Database {
               decision TEXT,
               decided_at TEXT,
               handoff_note TEXT,
+              active_tool TEXT,
+              active_session_id TEXT,
               FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
               CONSTRAINT valid_tool CHECK (tool IN ('claude', 'codex', 'opencode')),
               CONSTRAINT valid_decision CHECK (decision IS NULL OR decision IN ('park', 'switch', 'snooze', 'dismissed'))
@@ -161,7 +171,7 @@ export function openDatabase(config?: LoopsConfig): Database.Database {
             CREATE INDEX IF NOT EXISTS idx_nudge_history_session ON nudge_history(tool, session_id);
           `);
         } else if (currentVersion >= 2) {
-          // Additive migration from v2 to v3+v4: add loop_states and nudge_history
+          // Additive migration from v2 to v3+v4+v5: add loop_states and nudge_history (with v5 columns)
           db.exec(`
             CREATE TABLE IF NOT EXISTS loop_states (
               tool TEXT NOT NULL,
@@ -182,6 +192,8 @@ export function openDatabase(config?: LoopsConfig): Database.Database {
               decision TEXT,
               decided_at TEXT,
               handoff_note TEXT,
+              active_tool TEXT,
+              active_session_id TEXT,
               FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
               CONSTRAINT valid_tool CHECK (tool IN ('claude', 'codex', 'opencode')),
               CONSTRAINT valid_decision CHECK (decision IS NULL OR decision IN ('park', 'switch', 'snooze', 'dismissed'))
@@ -448,23 +460,27 @@ export function insertNudge(
   db: Database.Database,
   tool: string,
   sessionId: string,
+  activeTool?: string,
+  activeSessionId?: string,
 ): number {
   const result = db.prepare(
-    'INSERT INTO nudge_history (tool, session_id, fired_at) VALUES (?, ?, ?)'
-  ).run(tool, sessionId, new Date().toISOString());
+    'INSERT INTO nudge_history (tool, session_id, fired_at, active_tool, active_session_id) VALUES (?, ?, ?, ?, ?)'
+  ).run(tool, sessionId, new Date().toISOString(), activeTool ?? null, activeSessionId ?? null);
   return Number(result.lastInsertRowid);
 }
 
-/** Record the user's decision on a nudge. */
+/** Record the user's decision on a nudge. Only resolves if not already decided (prevents double-resolve).
+ *  Returns the number of rows changed (0 if already resolved, 1 if newly resolved). */
 export function resolveNudge(
   db: Database.Database,
   nudgeId: number,
   decision: NudgeDecision,
   handoffNote?: string,
-): void {
-  db.prepare(
-    'UPDATE nudge_history SET decision = ?, decided_at = ?, handoff_note = ? WHERE id = ?'
+): number {
+  const result = db.prepare(
+    'UPDATE nudge_history SET decision = ?, decided_at = ?, handoff_note = ? WHERE id = ? AND decision IS NULL'
   ).run(decision, new Date().toISOString(), handoffNote ?? null, nudgeId);
+  return result.changes;
 }
 
 /** Get the most recent nudge for a session. Uses id DESC for deterministic ordering
@@ -498,17 +514,16 @@ export function getNudgeHistory(
   limit = 100,
 ): NudgeRecord[] {
   const rows = db.prepare(
-    'SELECT id, tool, session_id, fired_at, decision, decided_at, handoff_note FROM nudge_history ORDER BY fired_at DESC LIMIT ?'
+    'SELECT id, tool, session_id, fired_at, decision, decided_at, handoff_note FROM nudge_history ORDER BY fired_at DESC, id DESC LIMIT ?'
   ).all(limit) as NudgeHistoryRow[];
   return rows.map(rowToNudgeRecord);
 }
 
-/** Get count of unresolved (pending) nudges. */
-export function getPendingNudgeCount(
-  db: Database.Database,
-): number {
+/** Get count of unresolved (pending) nudges fired within the last maxAgeMinutes. */
+export function getPendingNudgeCount(db: Database.Database, maxAgeMinutes = 60): number {
+  const cutoff = new Date(Date.now() - maxAgeMinutes * 60_000).toISOString();
   const row = db.prepare(
-    'SELECT COUNT(*) as cnt FROM nudge_history WHERE decision IS NULL'
-  ).get() as { cnt: number };
+    'SELECT COUNT(*) as cnt FROM nudge_history WHERE decision IS NULL AND fired_at > ?'
+  ).get(cutoff) as { cnt: number };
   return row.cnt;
 }

@@ -309,4 +309,10 @@ export class ClaudeAdapter implements SessionAdapter {
     const storePath = getStorePaths(config).claude;
     return pathExists(storePath) ? [storePath] : [];
   }
+
+  resolveActivityPath(filePath: string): { tool: 'claude'; sessionId: string } | null {
+    const match = /\.claude\/projects\/[^/]+\/([0-9a-f-]{36})\.jsonl$/.exec(filePath);
+    if (match?.[1]) return { tool: 'claude', sessionId: match[1] };
+    return null;
+  }
 }

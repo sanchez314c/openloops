@@ -60,11 +60,11 @@ describe('nudge_history table', () => {
     expect(table!.name).toBe('nudge_history');
   });
 
-  it('has correct schema version 4', () => {
+  it('has correct schema version 5', () => {
     const row = db.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(row.value).toBe('4');
+    expect(row.value).toBe('5');
   });
 
   it('has indexes on fired_at and (tool, session_id)', () => {
@@ -334,11 +334,11 @@ describe('schema v3 to v4 migration', () => {
     // Open with openDatabase -- should migrate v3 -> v4
     const migrated = openDatabase({ ...DEFAULT_CONFIG, dbPath: v3Path });
 
-    // Verify schema version is 4
+    // Verify schema version is 5
     const ver = migrated.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(ver.value).toBe('4');
+    expect(ver.value).toBe('5');
 
     // Verify nudge_history table exists
     const table = migrated.prepare(
@@ -413,7 +413,7 @@ describe('schema v3 to v4 migration', () => {
     const ver = migrated.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(ver.value).toBe('4');
+    expect(ver.value).toBe('5');
 
     // Both tables should exist
     const tables = migrated.prepare(

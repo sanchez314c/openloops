@@ -18,6 +18,19 @@ const stubAdapter: SessionAdapter = {
   parse: async () => null,
   isLive: () => false,
   getWatchPaths: () => ['/tmp/test-watch'],
+  resolveActivityPath: (filePath: string) => {
+    // Claude: ~/.claude/projects/<slug>/<session-uuid>.jsonl
+    const claudeMatch = /\.claude\/projects\/[^/]+\/([0-9a-f-]{36})\.jsonl$/.exec(filePath);
+    if (claudeMatch?.[1]) return { tool: 'claude' as const, sessionId: claudeMatch[1] };
+    // Codex: ~/.codex/sessions/<year>/<month>/<day>/<session-uuid>.jsonl
+    const codexMatch = /\.codex\/sessions\/\d{4}\/\d{2}\/\d{2}\/([0-9a-f-]{36})\.jsonl$/.exec(filePath);
+    if (codexMatch?.[1]) return { tool: 'codex' as const, sessionId: codexMatch[1] };
+    // opencode DB
+    if (filePath.includes('opencode') && filePath.endsWith('.db')) {
+      return { tool: 'opencode' as const, sessionId: 'shared-db' };
+    }
+    return null;
+  },
 };
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));

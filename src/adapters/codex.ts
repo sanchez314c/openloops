@@ -219,6 +219,13 @@ export class CodexAdapter implements SessionAdapter {
     return pathExists(storePath) ? [storePath] : [];
   }
 
+  resolveActivityPath(filePath: string): { tool: 'codex'; sessionId: string } | null {
+    const filename = basename(filePath);
+    const parsed = parseFilename(filename);
+    if (!parsed) return null;
+    return { tool: 'codex', sessionId: parsed.uuid };
+  }
+
   /** Read just the session_meta from the first line. */
   private async readSessionMeta(
     filePath: string,

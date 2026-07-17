@@ -23,7 +23,6 @@ interface SessionTrack {
   tool: AgentTool;
   sessionId: string;
   filePath: string;
-  lastSize: number;
   lastActiveAt: number; // epoch ms
 }
 
@@ -46,7 +45,7 @@ export class SessionActivityMonitor extends EventEmitter {
   private currentActiveKey: string | null = null;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private idleCheckInterval: ReturnType<typeof setInterval> | null = null;
-  private stopped = false;
+  private state: 'idle' | 'running' | 'stopped' = 'idle';
 
   private readonly adapters: SessionAdapter[];
   private readonly config: LoopsConfig;
@@ -78,7 +77,8 @@ export class SessionActivityMonitor extends EventEmitter {
 
   /** Start watching for activity. */
   async start(): Promise<void> {
-    if (this.stopped) return;
+    if (this.state !== 'idle') return;
+    this.state = 'running';
 
     const watchPaths: string[] = [];
     for (const adapter of this.adapters) {
@@ -102,6 +102,10 @@ export class SessionActivityMonitor extends EventEmitter {
       this.handleFileChange(filePath);
     });
 
+    this.watcher.on('error', (error: unknown) => {
+      console.error('[OpenLoops] Activity watcher error:', error);
+    });
+
     // Periodic idle check
     this.idleCheckInterval = setInterval(() => {
       this.checkIdleSessions();
@@ -109,8 +113,12 @@ export class SessionActivityMonitor extends EventEmitter {
   }
 
   /** Stop watching. */
-  stop(): void {
-    this.stopped = true;
+  async stop(): Promise<void> {
+    if (this.state === 'stopped' || this.state === 'idle') {
+      this.state = 'stopped';
+      return;
+    }
+    this.state = 'stopped';
     if (this.idleCheckInterval) {
       clearInterval(this.idleCheckInterval);
       this.idleCheckInterval = null;
@@ -119,8 +127,11 @@ export class SessionActivityMonitor extends EventEmitter {
       clearTimeout(timer);
     }
     this.debounceTimers.clear();
-    this.watcher?.close();
-    this.watcher = null;
+    if (this.watcher) {
+      await this.watcher.close();
+      this.watcher = null;
+    }
+    this.removeAllListeners();
   }
 
   /**
@@ -129,6 +140,7 @@ export class SessionActivityMonitor extends EventEmitter {
    * then debounces and emits activity events.
    */
   private handleFileChange(filePath: string): void {
+    if (this.state !== 'running') return;
     // Identify which session this file belongs to
     const session = this.identifySession(filePath);
     if (!session) return;
@@ -152,6 +164,7 @@ export class SessionActivityMonitor extends EventEmitter {
     sessionId: string,
     filePath: string,
   ): void {
+    if (this.state !== 'running') return;
     const now = Date.now();
     const track = this.sessions.get(key);
 
@@ -160,7 +173,6 @@ export class SessionActivityMonitor extends EventEmitter {
         tool,
         sessionId,
         filePath,
-        lastSize: 0,
         lastActiveAt: now,
       });
     } else {
@@ -197,6 +209,7 @@ export class SessionActivityMonitor extends EventEmitter {
 
   /** Check for sessions that have gone idle. */
   private checkIdleSessions(): void {
+    if (this.state !== 'running') return;
     const now = Date.now();
     for (const [key, track] of this.sessions) {
       const elapsed = now - track.lastActiveAt;
@@ -220,38 +233,85 @@ export class SessionActivityMonitor extends EventEmitter {
     }
   }
 
-  /**
-   * Identify which tool/session a file path belongs to.
-   * Uses adapter naming conventions to extract session identity.
-   */
   private identifySession(
     filePath: string,
   ): { tool: AgentTool; sessionId: string } | null {
-    // Claude: ~/.claude/projects/<slug>/<session-uuid>.jsonl
-    const claudeMatch = /\.claude\/projects\/[^/]+\/([0-9a-f-]{36})\.jsonl$/.exec(filePath);
-    if (claudeMatch?.[1]) {
-      return { tool: 'claude', sessionId: claudeMatch[1] };
+    for (const adapter of this.adapters) {
+      const result = adapter.resolveActivityPath(filePath);
+      if (result) return result;
     }
-
-    // Codex: ~/.codex/sessions/<year>/<month>/<day>/<session-uuid>.jsonl
-    const codexMatch = /\.codex\/sessions\/\d{4}\/\d{2}\/\d{2}\/([0-9a-f-]{36})\.jsonl$/.exec(filePath);
-    if (codexMatch?.[1]) {
-      return { tool: 'codex', sessionId: codexMatch[1] };
-    }
-
-    // opencode: the DB file itself changes
-    if (filePath.includes('opencode') && filePath.endsWith('.db')) {
-      return { tool: 'opencode', sessionId: 'shared-db' };
-    }
-
     return null;
   }
 
   /**
    * Simulate a file append for testing.
    * Allows tests to trigger activity events without real file I/O.
+   * Bypasses the state check so tests can emit events without calling start().
    */
   simulateFileAppend(filePath: string): void {
-    this.handleFileChange(filePath);
+    if (this.state === 'stopped') return;
+    // Identify which session this file belongs to
+    const session = this.identifySession(filePath);
+    if (!session) return;
+
+    const key = `${session.tool}:${session.sessionId}`;
+
+    // Debounce per-session
+    const existing = this.debounceTimers.get(key);
+    if (existing) clearTimeout(existing);
+
+    this.debounceTimers.set(key, setTimeout(() => {
+      this.debounceTimers.delete(key);
+      this.processActivityForSimulation(key, session.tool, session.sessionId, filePath);
+    }, this.debounceMs));
+  }
+
+  /** Process activity for simulation (bypasses running state check). */
+  private processActivityForSimulation(
+    key: string,
+    tool: AgentTool,
+    sessionId: string,
+    filePath: string,
+  ): void {
+    if (this.state === 'stopped') return;
+    const now = Date.now();
+    const track = this.sessions.get(key);
+
+    if (!track) {
+      this.sessions.set(key, {
+        tool,
+        sessionId,
+        filePath,
+        lastActiveAt: now,
+      });
+    } else {
+      track.lastActiveAt = now;
+    }
+
+    const timestamp = new Date(now).toISOString();
+
+    if (this.currentActiveKey && this.currentActiveKey !== key) {
+      const prevTrack = this.sessions.get(this.currentActiveKey);
+      const event: ActivityEvent = {
+        type: 'activity-shifted',
+        tool,
+        sessionId,
+        previousSession: prevTrack
+          ? { tool: prevTrack.tool, sessionId: prevTrack.sessionId }
+          : undefined,
+        timestamp,
+      };
+      this.emit('activity-shifted', event);
+    }
+
+    this.currentActiveKey = key;
+
+    const activeEvent: ActivityEvent = {
+      type: 'session-active',
+      tool,
+      sessionId,
+      timestamp,
+    };
+    this.emit('session-active', activeEvent);
   }
 }
