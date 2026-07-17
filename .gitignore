@@ -6,3 +6,4 @@ coverage/
 *.db-shm
 *.backup.*
 .DS_Store
+.forge/*.log
