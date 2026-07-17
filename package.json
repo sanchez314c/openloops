@@ -1,0 +1,43 @@
+{
+  "name": "openloops",
+  "version": "0.1.0",
+  "description": "Mission control for agentic coding. Local, read-only observer for CLI-agent sessions.",
+  "type": "module",
+  "bin": {
+    "loops": "./dist/cli/main.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "dev": "tsc --watch",
+    "scan": "node --enable-source-maps dist/cli/main.js scan",
+    "watch": "node --enable-source-maps dist/cli/main.js watch"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "cli",
+    "agent",
+    "session",
+    "claude",
+    "codex",
+    "opencode",
+    "todo",
+    "orphan"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^26.1.1",
+    "@vitest/coverage-v8": "^3.2.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.10.0",
+    "chokidar": "^4.0.3"
+  }
+}
