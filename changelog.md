@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.1 (2026-07-17)
+
+### Fixed (Phase 3 Audit Round -- 15 findings from GLM+GPT blind reviews)
+
+**Schema v5 migration:**
+- Added active_tool and active_session_id columns to nudge_history for fire-time tangent binding
+- Additive migration from v4, v3, v2 paths all tested
+
+**Correctness fixes:**
+- Snooze duration now persists snooze_until on the loop and suppresses until deadline (previously all snooze durations were equivalent to the fixed cooldown)
+- Permanent-mute bug fixed: stale pending nudges expire after 60min and are swept on startup
+- Response handler is transactional: checks decision IS NULL, uses stored fire-time tangent identity for Park/Switch (prevents double-resolve and wrong-tangent mutation)
+- Null activity locus no longer triggers false drift nudges (requires confirmed activity elsewhere)
+- NaN/corrupt/future timestamps fail-safe suppress instead of bypassing rate limits
+
+**Robustness:**
+- nudge.json validated per-field with type checks, bounds clamping, file size cap, array/null rejection
+- Monitor lifecycle is a proper state machine (idle/running/stopped) with async stop, no emit-after-stop, watcher error handler
+- DND state persists across restart via schema_meta storage
+- verifySender added to all 8 pre-existing IPC handlers (window controls, indexer, session count)
+- Handoff notes sanitize CR/LF/control characters from untrusted fields
+
+**Display:**
+- Banner uses formatDuration helper instead of raw minutes (11464m -> 7.9d)
+- goalSeed discriminator shows in banner when urgent and tangent share a project slug
+- aria-live region on nudge banner for accessibility
+- Buttons disabled while IPC response pending
+- Removed double-escaping (escapeHtml before textContent)
+
+**Adapter contract:**
+- Added resolveActivityPath to SessionAdapter interface
+- Deleted shared-db pseudo-session hack for opencode
+- Activity monitor delegates session identification to adapters
+
+**Tooling:**
+- ABI guard pretest script prevents Electron/Node better-sqlite3 mismatch
+
+**Tests:** 58 new (501 total), 89.77% stmt coverage
+
 ## 0.3.0 (2026-07-17)
 
 ### Added (Phase 3 -- Drift-Nudge Daemon)
