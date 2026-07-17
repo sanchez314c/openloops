@@ -107,19 +107,23 @@ export function joinPath(...segments: string[]): string {
 
 /**
  * Recursively find files matching a pattern in a directory.
- * Returns absolute paths. Does NOT follow symlinks.
+ * Returns absolute paths. Skips symlinks.
  */
 export function findFiles(dir: string, predicate: (name: string) => boolean): string[] {
   const results: string[] = [];
   const walk = (d: string) => {
-    const entries = listDir(d);
+    let entries;
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
     for (const entry of entries) {
-      const full = join(d, entry);
-      const s = statFileSync(full);
-      if (!s) continue;
-      if (s.isDirectory) {
+      if (entry.isSymbolicLink()) continue;
+      const full = join(d, entry.name);
+      if (entry.isDirectory()) {
         walk(full);
-      } else if (s.isFile && predicate(entry)) {
+      } else if (entry.isFile() && predicate(entry.name)) {
         results.push(full);
       }
     }

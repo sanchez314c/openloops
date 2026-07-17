@@ -217,6 +217,81 @@ describe('CodexAdapter / parse', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Parse -- timestamp normalization (H2)
+// ---------------------------------------------------------------------------
+describe('CodexAdapter / parse / timestamp normalization', () => {
+  it('normalizes offset-format timestamps to canonical ISO UTC', async () => {
+    const lines = [
+      codexSessionMeta({
+        sessionId: 'offset-ts',
+        id: 'thread-offset',
+        cwd: '/home/test',
+        timestamp: '2026-07-17T14:00:00+02:00',
+      }),
+      codexUserMessage({
+        text: 'Test timestamp normalization with offset format in Codex',
+        timestamp: '2026-07-17T16:00:00+02:00',
+      }),
+      codexEventMsg({ eventType: 'done', timestamp: '2026-07-17T18:00:00+02:00' }),
+    ];
+
+    const fname = 'rollout-2026-07-17T14-00-00-a1a1a1a1-b2b2-c3c3-d4d4-e5e5e5e5e5e5.jsonl';
+    const fp = createShardedFile(fname, lines.join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('offset-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.firstActivity).toBe('2026-07-17T12:00:00.000Z');
+    expect(parsed!.lastActivity).toBe('2026-07-17T16:00:00.000Z');
+    expect(parsed!.firstActivity).toMatch(/Z$/);
+    expect(parsed!.lastActivity).toMatch(/Z$/);
+  });
+
+  it('normalizes mixed-precision timestamps for consistent comparison', async () => {
+    const lines = [
+      codexSessionMeta({
+        sessionId: 'mixed-ts',
+        id: 'thread-mixed',
+        timestamp: '2026-07-17T08:00:00Z',
+      }),
+      codexUserMessage({
+        text: 'Test mixed precision timestamp normalization in Codex',
+        timestamp: '2026-07-17T12:00:00.000Z',
+      }),
+    ];
+
+    const fname = 'rollout-2026-07-17T08-00-00-c1c1c1c1-d2d2-e3e3-f4f4-a5a5a5a5a5a5.jsonl';
+    const fp = createShardedFile(fname, lines.join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('mixed-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.firstActivity).toBe('2026-07-17T08:00:00.000Z');
+    expect(parsed!.lastActivity).toBe('2026-07-17T12:00:00.000Z');
+  });
+
+  it('handles invalid timestamp strings gracefully', async () => {
+    const lines = [
+      codexSessionMeta({
+        sessionId: 'bad-ts',
+        id: 'thread-bad',
+        timestamp: 'garbage-timestamp',
+      }),
+      codexUserMessage({
+        text: 'Message with valid timestamp after invalid one in Codex',
+        timestamp: '2026-07-17T10:00:00.000Z',
+      }),
+    ];
+
+    const fname = 'rollout-2026-07-17T10-00-00-d1d1d1d1-e2e2-f3f3-a4a4-b5b5b5b5b5b5.jsonl';
+    const fp = createShardedFile(fname, lines.join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('bad-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.firstActivity).toBe('2026-07-17T10:00:00.000Z');
+    expect(parsed!.lastActivity).toBe('2026-07-17T10:00:00.000Z');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Liveness
 // ---------------------------------------------------------------------------
 describe('CodexAdapter / liveness', () => {

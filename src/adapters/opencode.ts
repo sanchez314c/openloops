@@ -62,7 +62,7 @@ export class OpencodeAdapter implements SessionAdapter {
 
     try {
       const db = new Database(dbPath, { readonly: true });
-      db.pragma('journal_mode = WAL');
+      db.pragma('query_only = ON');
       return db;
     } catch {
       return null;
@@ -70,6 +70,10 @@ export class OpencodeAdapter implements SessionAdapter {
   }
 
   async discover(config: LoopsConfig): Promise<DiscoveredSession[]> {
+    const dbPath = this.getDbPath(config);
+    const dbStat = statFileSync(dbPath);
+    if (!dbStat) return [];
+
     const db = this.openDb(config);
     if (!db) return [];
 
@@ -88,9 +92,6 @@ export class OpencodeAdapter implements SessionAdapter {
         projects.set(p.id, p);
       }
 
-      const dbPath = this.getDbPath(config);
-      const dbStat = statFileSync(dbPath);
-
       return sessions.map(s => {
         const project = projects.get(s.project_id);
         const dir = s.directory || project?.worktree || '';
@@ -103,7 +104,7 @@ export class OpencodeAdapter implements SessionAdapter {
           projectPath: dir,
           projectSlug: slug,
           lastModified: new Date(s.time_updated).toISOString(),
-          fileSize: dbStat?.size ?? 0,
+          fileSize: dbStat.size,
         };
       });
     } finally {
@@ -132,19 +133,27 @@ export class OpencodeAdapter implements SessionAdapter {
         'SELECT content, status, priority, position, time_created, time_updated FROM todo WHERE session_id = ? ORDER BY position'
       ).all(session.sessionId) as OcTodo[];
 
-      // Get message count
-      const msgCount = db.prepare(
-        'SELECT COUNT(*) as cnt FROM session_message WHERE session_id = ?'
-      ).get(session.sessionId) as { cnt: number } | undefined;
+      // Get message count (optional table)
+      let messageCount = 0;
+      if (this.tableExists(db, 'session_message')) {
+        const msgCount = db.prepare(
+          'SELECT COUNT(*) as cnt FROM session_message WHERE session_id = ?'
+        ).get(session.sessionId) as { cnt: number } | undefined;
+        messageCount = msgCount?.cnt ?? 0;
+      }
 
-      // Get first user input as goal seed
-      const firstInput = db.prepare(
-        'SELECT prompt FROM session_input WHERE session_id = ? ORDER BY time_created ASC LIMIT 1'
-      ).get(session.sessionId) as { prompt: string } | undefined;
-
-      const goalSeed = firstInput?.prompt
-        ? firstInput.prompt.slice(0, config.goalSeedMaxLength)
-        : (row.title || null);
+      // Get first user input as goal seed (optional table)
+      let goalSeed: string | null = null;
+      if (this.tableExists(db, 'session_input')) {
+        const firstInput = db.prepare(
+          'SELECT prompt FROM session_input WHERE session_id = ? ORDER BY time_created ASC LIMIT 1'
+        ).get(session.sessionId) as { prompt: string } | undefined;
+        goalSeed = firstInput?.prompt
+          ? firstInput.prompt.slice(0, config.goalSeedMaxLength)
+          : (row.title || null);
+      } else {
+        goalSeed = row.title || null;
+      }
 
       const firstActivity = new Date(row.time_created).toISOString();
       const lastActivity = new Date(row.time_updated).toISOString();
@@ -162,7 +171,7 @@ export class OpencodeAdapter implements SessionAdapter {
               timestamp: new Date(Math.max(...todos.map(t => t.time_updated))).toISOString(),
             }
           : null,
-        messageCount: msgCount?.cnt ?? 0,
+        messageCount,
         firstActivity,
         lastActivity,
         parseWarnings: 0,
@@ -170,6 +179,13 @@ export class OpencodeAdapter implements SessionAdapter {
     } finally {
       db.close();
     }
+  }
+
+  private tableExists(db: Database.Database, tableName: string): boolean {
+    const row = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name=?"
+    ).get(tableName);
+    return !!row;
   }
 
   isLive(session: DiscoveredSession, config: LoopsConfig): boolean {

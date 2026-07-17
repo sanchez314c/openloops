@@ -84,6 +84,15 @@ function isSubagentFile(filePath: string): boolean {
   return filePath.includes('/subagents/');
 }
 
+/** Normalize a timestamp to canonical ISO 8601 UTC format.
+ *  Guards against Invalid Date; falls back to the provided fallback or null. */
+function normalizeTimestamp(ts: string | undefined, fallback?: string): string | null {
+  if (!ts) return fallback ?? null;
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return fallback ?? null;
+  return d.toISOString();
+}
+
 export class ClaudeAdapter implements SessionAdapter {
   readonly tool = 'claude' as const;
 
@@ -138,11 +147,6 @@ export class ClaudeAdapter implements SessionAdapter {
     // Determine start position
     const startByte = incremental?.byteOffset ?? 0;
 
-    // If file hasn't changed since last index, skip
-    if (incremental && fileStat.size === incremental.lastSize) {
-      return null;
-    }
-
     // Accumulator object to avoid TypeScript closure-mutation narrowing issues
     const acc = {
       goalSeed: null as string | null,
@@ -154,6 +158,8 @@ export class ClaudeAdapter implements SessionAdapter {
       firstTimestamp: null as string | null,
       lastTimestamp: null as string | null,
       parseWarnings: 0,
+      /** Real project path captured from cwd field (L1 fix for lossy slugToPath). */
+      projectCwd: null as string | null,
     };
 
     const isIncremental = startByte > 0;
@@ -176,10 +182,22 @@ export class ClaudeAdapter implements SessionAdapter {
           return; // Malformed/truncated line — skip, don't crash
         }
 
-        const ts = obj.timestamp;
+        // GPT#4: Valid JSON but wrong shape (null, number, array, string)
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+          acc.parseWarnings++;
+          return;
+        }
+
+        const rawTs = obj.timestamp;
+        const ts = normalizeTimestamp(rawTs);
         if (ts) {
           if (!acc.firstTimestamp || ts < acc.firstTimestamp) acc.firstTimestamp = ts;
           if (!acc.lastTimestamp || ts > acc.lastTimestamp) acc.lastTimestamp = ts;
+        }
+
+        // Capture cwd from the first line that has it (L1: avoids lossy slugToPath)
+        if (!acc.projectCwd && !isIncremental && obj.cwd) {
+          acc.projectCwd = obj.cwd;
         }
 
         // Count user and assistant messages
@@ -275,6 +293,8 @@ export class ClaudeAdapter implements SessionAdapter {
       firstActivity: acc.firstTimestamp || now,
       lastActivity: acc.lastTimestamp || session.lastModified,
       parseWarnings: acc.parseWarnings,
+      projectPathOverride: acc.projectCwd || undefined,
+      isIncremental,
     };
   }
 

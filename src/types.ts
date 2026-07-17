@@ -95,7 +95,9 @@ export interface IndexerProgress {
 export interface LoopsConfig {
   /** Minutes of inactivity before a session is considered dead. Default 15. */
   livenessThresholdMinutes: number;
-  /** Minutes of inactivity before a live session is considered idle. Default 30. */
+  /** Minutes of inactivity before a live session is considered idle. Default 5.
+   * Must be less than livenessThresholdMinutes to make the idle-orphan bucket
+   * reachable: a session can be live (age < liveness) yet idle (age >= idle). */
   idleThresholdMinutes: number;
   /** Maximum length for goal seed text. */
   goalSeedMaxLength: number;
@@ -112,6 +114,6 @@ export interface LoopsConfig {
 /** Default configuration values. */
 export const DEFAULT_CONFIG: LoopsConfig = {
   livenessThresholdMinutes: 15,
-  idleThresholdMinutes: 30,
+  idleThresholdMinutes: 5,
   goalSeedMaxLength: 500,
 };

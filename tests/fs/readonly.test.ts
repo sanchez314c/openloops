@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rmSync, readdirSync, readFileSync } from 'node:fs';
@@ -80,6 +80,34 @@ describe('read-only filesystem guarantee (structural)', () => {
     expect(content).not.toContain('unlink');
     expect(content).not.toContain('rmdir');
     expect(content).not.toContain('rename');
+  });
+
+  // Finding #21: Widen structural guarantee to ALL src/ except src/fs/ and src/config.ts
+  it('no file in src/ except src/fs/ and src/config.ts directly imports node:fs (Finding #21)', () => {
+    const allFiles = collectTsFiles(SRC);
+    const filtered = allFiles.filter(f =>
+      !f.includes('/fs/') && !f.endsWith('/config.ts')
+    );
+    expect(filtered.length).toBeGreaterThan(0);
+    for (const file of filtered) {
+      const content = readFileSync(file, 'utf-8');
+      expect(
+        NODE_FS_IMPORT.test(content),
+        `${file} must not import node:fs directly`,
+      ).toBe(false);
+    }
+  });
+
+  it('no adapter issues mutating SQLite pragmas against session stores (Finding #21)', () => {
+    const adapterFiles = collectTsFiles(join(SRC, 'adapters'));
+    const MUTATING_PRAGMA = /pragma\s*\(\s*['"](?:journal_mode|synchronous)\s*=/i;
+    for (const file of adapterFiles) {
+      const content = readFileSync(file, 'utf-8');
+      expect(
+        MUTATING_PRAGMA.test(content),
+        `${file} must not issue mutating SQLite pragmas`,
+      ).toBe(false);
+    }
   });
 });
 
@@ -190,5 +218,32 @@ describe('readonly module functions', () => {
 
   it('findFiles returns empty for non-existent dir', () => {
     expect(findFiles(join(tmpDir, 'nope'), () => true)).toEqual([]);
+  });
+
+  it('findFiles does NOT follow symlinks (H4)', () => {
+    const realDir = join(tmpDir, 'real');
+    mkdirSync(realDir);
+    writeFileSync(join(realDir, 'session.jsonl'), '{}');
+
+    const linkDir = join(tmpDir, 'link-to-real');
+    symlinkSync(realDir, linkDir);
+
+    const results = findFiles(tmpDir, name => name.endsWith('.jsonl'));
+    expect(results).toHaveLength(1);
+    expect(results[0]).toBe(join(realDir, 'session.jsonl'));
+  });
+
+  it('findFiles skips symlinked files (H4)', () => {
+    const realDir = join(tmpDir, 'source');
+    mkdirSync(realDir);
+    writeFileSync(join(realDir, 'real.jsonl'), '{}');
+
+    const otherDir = join(tmpDir, 'other');
+    mkdirSync(otherDir);
+    symlinkSync(join(realDir, 'real.jsonl'), join(otherDir, 'linked.jsonl'));
+
+    const results = findFiles(tmpDir, name => name.endsWith('.jsonl'));
+    expect(results).toHaveLength(1);
+    expect(results[0]).toBe(join(realDir, 'real.jsonl'));
   });
 });

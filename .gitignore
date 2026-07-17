@@ -7,3 +7,4 @@ coverage/
 *.backup.*
 .DS_Store
 .forge/*.log
+.backup-*

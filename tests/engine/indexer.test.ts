@@ -150,6 +150,80 @@ describe('Indexer / incremental re-index', () => {
     indexer.close();
   });
 
+  it('cumulates message_count across incremental re-indexes (not just delta)', async () => {
+    const slug = '-home-c2';
+    const sid = 'c2-session';
+    const dir = join(claudeStore, slug);
+    mkdirSync(dir, { recursive: true });
+    const fp = join(dir, `${sid}.jsonl`);
+
+    const initialLines = [
+      claudeUserMessage({ content: 'Initial goal for cumulative count test', timestamp: '2026-07-17T10:00:00.000Z' }),
+      claudeAssistantMessage({ text: 'Working on it.', timestamp: '2026-07-17T10:01:00.000Z' }),
+    ];
+    writeFileSync(fp, initialLines.join('\n') + '\n');
+
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    await indexer.index();
+
+    const row1 = indexer.getDb().prepare(
+      'SELECT message_count FROM sessions WHERE session_id = ?'
+    ).get(sid) as { message_count: number } | undefined;
+    expect(row1!.message_count).toBe(2);
+
+    const deltaLines = [
+      claudeUserMessage({ content: 'Follow up message after initial index', timestamp: '2026-07-17T11:00:00.000Z' }),
+      claudeAssistantMessage({ text: 'More work.', timestamp: '2026-07-17T11:01:00.000Z' }),
+      claudeAssistantMessage({ text: 'Even more work.', timestamp: '2026-07-17T11:02:00.000Z' }),
+    ];
+    appendFileSync(fp, deltaLines.join('\n') + '\n');
+
+    await indexer.index();
+
+    const row2 = indexer.getDb().prepare(
+      'SELECT message_count FROM sessions WHERE session_id = ?'
+    ).get(sid) as { message_count: number } | undefined;
+    expect(row2!.message_count).toBe(5);
+
+    indexer.close();
+  });
+
+  it('cumulates parse_warnings across incremental re-indexes', async () => {
+    const slug = '-home-c2w';
+    const sid = 'c2-warn-session';
+    const dir = join(claudeStore, slug);
+    mkdirSync(dir, { recursive: true });
+    const fp = join(dir, `${sid}.jsonl`);
+
+    writeFileSync(fp, [
+      claudeUserMessage({ content: 'Goal message with a bad line following', timestamp: '2026-07-17T10:00:00.000Z' }),
+      '{"broken json',
+    ].join('\n') + '\n');
+
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    await indexer.index();
+
+    const row1 = indexer.getDb().prepare(
+      'SELECT parse_warnings FROM sessions WHERE session_id = ?'
+    ).get(sid) as { parse_warnings: number } | undefined;
+    expect(row1!.parse_warnings).toBe(1);
+
+    appendFileSync(fp, [
+      claudeAssistantMessage({ text: 'Good line.', timestamp: '2026-07-17T11:00:00.000Z' }),
+      '{"also broken',
+      '{totally invalid json',
+    ].join('\n') + '\n');
+
+    await indexer.index();
+
+    const row2 = indexer.getDb().prepare(
+      'SELECT parse_warnings FROM sessions WHERE session_id = ?'
+    ).get(sid) as { parse_warnings: number } | undefined;
+    expect(row2!.parse_warnings).toBe(3);
+
+    indexer.close();
+  });
+
   it('skips files that have not changed since last index', async () => {
     createSessionFile('-home-skip', 'skip-session', 'Session that should not be re-indexed when unchanged');
 
@@ -201,6 +275,87 @@ describe('Indexer / progress tracking', () => {
     const indexer = new Indexer([new ClaudeAdapter()], config);
     expect(indexer.isRunning()).toBe(false);
     expect(indexer.getProgress().isRunning).toBe(false);
+    indexer.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// H1+M4: Byte-offset resume and same-size rewrite detection
+// ---------------------------------------------------------------------------
+describe('Indexer / byte-offset resume edge cases', () => {
+  it('does not drop lines when file lacks trailing newline', async () => {
+    const slug = '-home-h1';
+    const sid = 'h1-session';
+    const dir = join(claudeStore, slug);
+    mkdirSync(dir, { recursive: true });
+    const fp = join(dir, `${sid}.jsonl`);
+
+    const initialLines = [
+      claudeUserMessage({ content: 'First line for no-trailing-newline test', timestamp: '2026-07-17T10:00:00.000Z' }),
+      claudeAssistantMessage({ text: 'Second line.', timestamp: '2026-07-17T10:01:00.000Z' }),
+    ];
+    writeFileSync(fp, initialLines.join('\n')); // No trailing \n
+
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    await indexer.index();
+
+    const row1 = indexer.getDb().prepare(
+      'SELECT message_count FROM sessions WHERE session_id = ?'
+    ).get(sid) as { message_count: number } | undefined;
+    expect(row1!.message_count).toBe(2);
+
+    appendFileSync(fp, '\n' + [
+      claudeUserMessage({ content: 'Third line after no-trailing-newline', timestamp: '2026-07-17T11:00:00.000Z' }),
+      claudeAssistantMessage({ text: 'Fourth line.', timestamp: '2026-07-17T11:01:00.000Z' }),
+    ].join('\n') + '\n');
+
+    await indexer.index();
+
+    const row2 = indexer.getDb().prepare(
+      'SELECT message_count FROM sessions WHERE session_id = ?'
+    ).get(sid) as { message_count: number } | undefined;
+    expect(row2!.message_count).toBe(4);
+
+    indexer.close();
+  });
+
+  it('re-indexes when file content changes but size stays the same', async () => {
+    const slug = '-home-m4';
+    const sid = 'm4-session';
+    const dir = join(claudeStore, slug);
+    mkdirSync(dir, { recursive: true });
+    const fp = join(dir, `${sid}.jsonl`);
+
+    const original = claudeUserMessage({
+      content: 'AAAA original content for same-size rewrite test',
+      timestamp: '2026-07-17T10:00:00.000Z',
+    });
+    writeFileSync(fp, original + '\n');
+
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    await indexer.index();
+
+    const row1 = indexer.getDb().prepare(
+      'SELECT goal_seed FROM sessions WHERE session_id = ?'
+    ).get(sid) as { goal_seed: string } | undefined;
+    expect(row1!.goal_seed).toContain('AAAA original');
+
+    const replacement = claudeUserMessage({
+      content: 'BBBB replaced content for same-size rewrite test',
+      timestamp: '2026-07-17T10:00:00.000Z',
+    });
+    writeFileSync(fp, replacement + '\n');
+
+    const now = new Date();
+    utimesSync(fp, new Date(now.getTime() + 2000), new Date(now.getTime() + 2000));
+
+    await indexer.index();
+
+    const row2 = indexer.getDb().prepare(
+      'SELECT goal_seed FROM sessions WHERE session_id = ?'
+    ).get(sid) as { goal_seed: string } | undefined;
+    expect(row2!.goal_seed).toContain('BBBB replaced');
+
     indexer.close();
   });
 });

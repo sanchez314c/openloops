@@ -13,6 +13,7 @@ import { resolveConfig } from '../config.js';
 
 export interface ScanOptions {
   today?: boolean;
+  full?: boolean;
   since?: string;
   from?: string;
   to?: string;
@@ -23,9 +24,19 @@ export interface ScanOptions {
 /** Resolve CLI flags to a DateRangeQuery. */
 export function resolveRange(opts: ScanOptions): DateRangeQuery {
   if (opts.from || opts.to) {
+    let toIso: string | undefined;
+    if (opts.to) {
+      if (!opts.to.includes('T')) {
+        const [year, month, day] = opts.to.split('-').map(Number);
+        const toDate = new Date(year!, month! - 1, day!, 23, 59, 59, 999);
+        toIso = toDate.toISOString();
+      } else {
+        toIso = new Date(opts.to).toISOString();
+      }
+    }
     return {
       from: opts.from ? new Date(opts.from).toISOString() : undefined,
-      to: opts.to ? new Date(opts.to).toISOString() : undefined,
+      to: toIso,
     };
   }
   if (opts.since) {
@@ -45,8 +56,10 @@ export async function runScan(opts: ScanOptions): Promise<string> {
   const indexer = new Indexer(adapters, config);
 
   try {
-    // Index (today first for fast response, then full background)
-    const progress = await indexer.index();
+    // When --full, --since, or --from are specified, do a full index pass.
+    // Default (today): indexToday() for fast response on large session stores.
+    const needsFullIndex = opts.full || opts.since || opts.from;
+    const progress = needsFullIndex ? await indexer.index() : await indexer.indexToday();
     const range = resolveRange(opts);
 
     // Query data

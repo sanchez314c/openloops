@@ -31,14 +31,22 @@ import { getStorePaths } from '../config.js';
 /** Extract metadata from the Codex JSONL filename. */
 function parseFilename(filename: string): { date: string; uuid: string } | null {
   // Format: rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
-  const match = filename.match(/^rollout-(\d{4}-\d{2}-\d{2})T[\d-]+-([a-f0-9-]+)\.jsonl$/);
-  if (!match?.[1] || !match?.[2]) return null;
-  return { date: match[1], uuid: match[2] };
+  const match = filename.match(/^rollout-(\d{4}-\d{2}-\d{2})T(\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/);
+  if (!match?.[1] || !match?.[3]) return null;
+  return { date: match[1], uuid: match[3] };
 }
 
 /** Derive project path from cwd in session_meta. */
 function deriveProjectSlug(cwd: string): string {
   return cwd.replace(/\//g, '-').replace(/^-/, '');
+}
+
+/** Normalize a timestamp to canonical ISO 8601 UTC format. */
+function normalizeTimestamp(ts: string | undefined): string | null {
+  if (!ts) return null;
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return null;
+  return d.toISOString();
 }
 
 export class CodexAdapter implements SessionAdapter {
@@ -67,7 +75,9 @@ export class CodexAdapter implements SessionAdapter {
       try {
         const meta = await this.readSessionMeta(filePath);
         if (meta) {
-          sessionId = meta.id || parsed.uuid;
+          // session_id is the canonical session identifier; id is the per-thread
+          // unique ID (they differ for forked/subagent threads). Prefer session_id.
+          sessionId = meta.sessionId || meta.id || parsed.uuid;
           projectPath = meta.cwd || '';
           isSubagent = meta.threadSource === 'subagent';
         }
@@ -123,7 +133,14 @@ export class CodexAdapter implements SessionAdapter {
           return;
         }
 
-        const ts = obj['timestamp'] as string | undefined;
+        // GPT#4: Valid JSON but wrong shape (null, number, array, string)
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+          parseWarnings++;
+          return;
+        }
+
+        const rawTs = obj['timestamp'] as string | undefined;
+        const ts = normalizeTimestamp(rawTs);
         if (ts) {
           if (!firstTimestamp || ts < firstTimestamp) firstTimestamp = ts;
           if (!lastTimestamp || ts > lastTimestamp) lastTimestamp = ts;
@@ -164,7 +181,19 @@ export class CodexAdapter implements SessionAdapter {
 
       rl.on('close', () => resolve());
       rl.on('error', (err: Error) => reject(err));
-      stream.on('error', () => resolve());
+      stream.on('error', (err: Error) => {
+        // ERR_OUT_OF_RANGE: truncated file (e.g., incremental offset beyond new size).
+        // Resolve cleanly, matching Claude adapter behavior.
+        if ((err as NodeJS.ErrnoException).code === 'ERR_OUT_OF_RANGE') {
+          resolve();
+        } else {
+          // Real stream errors: record as parse warning, still resolve so the
+          // session is persisted (with warning count), rather than silently
+          // swallowing the error as if nothing happened.
+          parseWarnings++;
+          resolve();
+        }
+      });
     });
 
     return {

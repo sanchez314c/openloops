@@ -85,8 +85,11 @@ export function detectOrphans(
       continue;
     }
 
-    // (b) Live-but-idle sessions with incomplete todos
-    if (session.live && idle >= config.idleThresholdMinutes && hasIncompleteTodos(session)) {
+    // (b) Sessions idle past threshold with incomplete todos.
+    // The continue in (a) prevents dead+pending sessions from reaching here.
+    // This catches live sessions that have gone idle with unfinished work —
+    // reachable when idleThresholdMinutes < livenessThresholdMinutes.
+    if (idle >= config.idleThresholdMinutes && hasIncompleteTodos(session)) {
       orphans.push({
         session,
         reason: 'idle_with_incomplete_todos',

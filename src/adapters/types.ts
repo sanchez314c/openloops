@@ -45,6 +45,11 @@ export interface ParsedSession {
   lastActivity: string;
   /** Number of malformed/skipped lines. */
   parseWarnings: number;
+  /** When set, overrides the lossy slug-decoded projectPath with the real
+   *  cwd extracted from the JSONL content (L1 fix). */
+  projectPathOverride?: string;
+  /** True when this result was produced from an incremental (delta-only) parse. */
+  isIncremental?: boolean;
 }
 
 /** Incremental parse context — resume from byte offset. */

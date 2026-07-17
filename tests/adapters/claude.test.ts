@@ -17,6 +17,7 @@ import {
   generateClaudeFixture,
   claudeUserMessage,
   claudeAssistantMessage,
+  claudeTodoWrite,
 } from '../fixtures/generate.js';
 
 let tmpDir: string;
@@ -462,7 +463,25 @@ describe('ClaudeAdapter / incremental', () => {
     expect(inc!.messageCount).toBe(3); // only the 3 delta messages
   });
 
-  it('returns null when file size has not changed', async () => {
+  it('does not skip re-parse when size is same but mtime differs (M4 regression)', async () => {
+    const dir = join(tmpDir, '-home-project');
+    mkdirSync(dir);
+    const fp = join(dir, 'same-size.jsonl');
+
+    writeFileSync(fp, claudeUserMessage({ content: 'Original content in the test file AA' }) + '\n');
+    const st = statSync(fp);
+
+    const result = await adapter.parse(makeDiscovered('same-size', fp), config, {
+      lastSize: st.size,
+      byteOffset: 0,
+      lastMtime: new Date(st.mtimeMs - 5000).toISOString(),
+    });
+
+    expect(result).not.toBeNull();
+    expect(result!.messageCount).toBe(1);
+  });
+
+  it('returns empty result when incremental byteOffset is at end of file', async () => {
     const dir = join(tmpDir, '-home-project');
     mkdirSync(dir);
     const fp = join(dir, 'unchanged.jsonl');
@@ -476,7 +495,111 @@ describe('ClaudeAdapter / incremental', () => {
       lastMtime: st.mtime.toISOString(),
     });
 
-    expect(result).toBeNull();
+    expect(result).not.toBeNull();
+    expect(result!.messageCount).toBe(0);
+    expect(result!.isIncremental).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Parse -- timestamp normalization (H2)
+// ---------------------------------------------------------------------------
+describe('ClaudeAdapter / parse / timestamp normalization', () => {
+  it('normalizes offset-format timestamps to canonical ISO UTC', async () => {
+    const dir = join(tmpDir, '-home-project');
+    mkdirSync(dir);
+    const fp = join(dir, 'offset-ts.jsonl');
+
+    const lines = [
+      claudeUserMessage({
+        content: 'Test timestamp normalization with offset format timezone values',
+        timestamp: '2026-07-17T14:00:00+02:00',
+      }),
+      claudeAssistantMessage({
+        text: 'Response message.',
+        timestamp: '2026-07-17T16:00:00+02:00',
+      }),
+    ];
+    writeFileSync(fp, lines.join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('offset-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.firstActivity).toBe('2026-07-17T12:00:00.000Z');
+    expect(parsed!.lastActivity).toBe('2026-07-17T14:00:00.000Z');
+    expect(parsed!.firstActivity).toMatch(/Z$/);
+    expect(parsed!.lastActivity).toMatch(/Z$/);
+  });
+
+  it('normalizes mixed-precision timestamps for consistent comparison', async () => {
+    const dir = join(tmpDir, '-home-project');
+    mkdirSync(dir);
+    const fp = join(dir, 'mixed-ts.jsonl');
+
+    const lines = [
+      claudeUserMessage({
+        content: 'Test mixed precision timestamp normalization across lines',
+        timestamp: '2026-07-17T08:00:00Z',
+      }),
+      claudeAssistantMessage({
+        text: 'Response message.',
+        timestamp: '2026-07-17T12:00:00.000Z',
+      }),
+    ];
+    writeFileSync(fp, lines.join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('mixed-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.firstActivity).toBe('2026-07-17T08:00:00.000Z');
+    expect(parsed!.lastActivity).toBe('2026-07-17T12:00:00.000Z');
+  });
+
+  it('handles invalid timestamp strings gracefully (falls back)', async () => {
+    const dir = join(tmpDir, '-home-project');
+    mkdirSync(dir);
+    const fp = join(dir, 'bad-ts.jsonl');
+
+    const invalidLine = JSON.stringify({
+      type: 'user',
+      isSidechain: false,
+      message: { role: 'user', content: 'Message with invalid timestamp value in the JSONL' },
+      uuid: 'uuid-bad-ts',
+      timestamp: 'not-a-date',
+      sessionId: 'bad-ts',
+    });
+    const validLine = claudeUserMessage({
+      content: 'Message with valid timestamp for fallback test case',
+      timestamp: '2026-07-17T10:00:00.000Z',
+    });
+    writeFileSync(fp, [invalidLine, validLine].join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('bad-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.firstActivity).toBe('2026-07-17T10:00:00.000Z');
+    expect(parsed!.lastActivity).toBe('2026-07-17T10:00:00.000Z');
+  });
+
+  it('normalizes TodoWrite snapshot timestamp', async () => {
+    const dir = join(tmpDir, '-home-project');
+    mkdirSync(dir);
+    const fp = join(dir, 'todo-ts.jsonl');
+
+    const lines = [
+      claudeUserMessage({
+        content: 'Session with TodoWrite that has offset timestamp format',
+        timestamp: '2026-07-17T10:00:00+02:00',
+      }),
+      claudeTodoWrite({
+        todos: [{ content: 'Task one', status: 'pending' }],
+        timestamp: '2026-07-17T12:00:00+02:00',
+        sessionId: 'todo-ts',
+      }),
+    ];
+    writeFileSync(fp, lines.join('\n') + '\n');
+
+    const parsed = await adapter.parse(makeDiscovered('todo-ts', fp), config);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.latestTodos).not.toBeNull();
+    expect(parsed!.latestTodos!.timestamp).toBe('2026-07-17T10:00:00.000Z');
   });
 });
 

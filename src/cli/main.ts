@@ -47,6 +47,7 @@ async function main(): Promise<void> {
       args: args.slice(1),
       options: {
         today: { type: 'boolean', default: false },
+        full: { type: 'boolean', default: false },
         since: { type: 'string' },
         from: { type: 'string' },
         to: { type: 'string' },
@@ -57,6 +58,7 @@ async function main(): Promise<void> {
 
     const output = await runScan({
       today: values.today,
+      full: values.full,
       since: values.since,
       from: values.from,
       to: values.to,

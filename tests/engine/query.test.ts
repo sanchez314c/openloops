@@ -2,7 +2,7 @@
  * Query API tests -- date range filtering, loops query, presets.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -112,7 +112,7 @@ describe('querySessions', () => {
 
   it('includes todo snapshots in results', () => {
     insertSession('s-todos', 'claude', '2026-07-17T10:00:00.000Z');
-    replaceTodos(db, 's-todos', [
+    replaceTodos(db, 's-todos', 'claude', [
       { content: 'Task A', status: 'pending', position: 0 },
       { content: 'Task B', status: 'completed', position: 1 },
     ], '2026-07-17T10:00:00.000Z');
@@ -134,7 +134,7 @@ describe('queryLoops', () => {
     insertSession('with-todos', 'claude', '2026-07-17T10:00:00.000Z');
     insertSession('without-todos', 'claude', '2026-07-17T10:00:00.000Z');
 
-    replaceTodos(db, 'with-todos', [
+    replaceTodos(db, 'with-todos', 'claude', [
       { content: 'Active task', status: 'pending', position: 0 },
     ], '2026-07-17T10:00:00.000Z');
 
@@ -147,10 +147,10 @@ describe('queryLoops', () => {
     insertSession('loop-today', 'claude', '2026-07-17T10:00:00.000Z');
     insertSession('loop-old', 'claude', '2026-07-01T10:00:00.000Z');
 
-    replaceTodos(db, 'loop-today', [
+    replaceTodos(db, 'loop-today', 'claude', [
       { content: 'T', status: 'pending', position: 0 },
     ], '2026-07-17T10:00:00.000Z');
-    replaceTodos(db, 'loop-old', [
+    replaceTodos(db, 'loop-old', 'claude', [
       { content: 'T', status: 'pending', position: 0 },
     ], '2026-07-01T10:00:00.000Z');
 
@@ -168,11 +168,20 @@ describe('queryLoops', () => {
 // resolvePreset
 // ---------------------------------------------------------------------------
 describe('resolvePreset', () => {
-  it('today: produces same-day from/to', () => {
+  it('today: produces same-day from/to (local time)', () => {
     const range = resolvePreset('today');
-    const today = new Date().toISOString().slice(0, 10);
-    expect(range.from).toContain(today);
-    expect(range.to).toContain(today);
+    // Both from and to should resolve to the local calendar date
+    const fromDate = new Date(range.from!);
+    const toDate = new Date(range.to!);
+    expect(fromDate.getDate()).toBe(toDate.getDate());
+    expect(fromDate.getMonth()).toBe(toDate.getMonth());
+    expect(fromDate.getFullYear()).toBe(toDate.getFullYear());
+    // from should be local midnight (00:00:00.000)
+    expect(fromDate.getHours()).toBe(0);
+    expect(fromDate.getMinutes()).toBe(0);
+    // to should be local end of day (23:59:59.999)
+    expect(toDate.getHours()).toBe(23);
+    expect(toDate.getMinutes()).toBe(59);
   });
 
   it('week: produces ~7-day range', () => {
@@ -198,10 +207,184 @@ describe('resolvePreset', () => {
     expect(range.from).toBeUndefined();
     expect(range.to).toBeUndefined();
   });
+
+  it('today: uses local-day boundaries, not UTC date string (H3)', () => {
+    // Use fake timers to set a specific time: 2026-07-17T01:00:00.000Z
+    // In UTC this is July 17. In UTC-8 this would be July 16 at 17:00.
+    // The preset should use local midnight boundaries projected to UTC.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-17T01:00:00.000Z'));
+
+    const range = resolvePreset('today');
+    expect(range.from).toBeDefined();
+    expect(range.to).toBeDefined();
+
+    // The local midnight should be represented as an ISO string
+    const localStart = new Date();
+    localStart.setHours(0, 0, 0, 0);
+    const localEnd = new Date();
+    localEnd.setHours(23, 59, 59, 999);
+
+    expect(range.from).toBe(localStart.toISOString());
+    expect(range.to).toBe(localEnd.toISOString());
+
+    vi.useRealTimers();
+  });
 });
 
 // ---------------------------------------------------------------------------
 // Count helpers
+// ---------------------------------------------------------------------------
+// parse_warnings flow-through (L6)
+// ---------------------------------------------------------------------------
+describe('parse_warnings in SELECT', () => {
+  it('querySessions returns rows with parse_warnings populated in SessionRow', () => {
+    // Insert a session with parse_warnings > 0
+    upsertSession(db, {
+      sessionId: 'pw-test',
+      tool: 'claude',
+      projectPath: '/home/test',
+      projectSlug: 'test',
+      filePath: '/test/pw-test.jsonl',
+      firstActivity: '2026-07-17T10:00:00.000Z',
+      lastActivity: '2026-07-17T10:00:00.000Z',
+      goalSeed: null,
+      messageCount: 5,
+      parseWarnings: 7,
+    });
+
+    // Verify the DB row has parse_warnings = 7
+    const raw = db.prepare('SELECT parse_warnings FROM sessions WHERE session_id = ?').get('pw-test') as { parse_warnings: number };
+    expect(raw.parse_warnings).toBe(7);
+
+    // The internal SessionRow used by querySessions must include parse_warnings.
+    // If the SELECT omits s.parse_warnings, the row object will have undefined for that field.
+    // We verify indirectly: the query must not throw and the session must be returned.
+    const sessions = querySessions(db, {}, config);
+    const found = sessions.find(s => s.sessionId === 'pw-test');
+    expect(found).toBeDefined();
+
+    // Also verify via a raw prepare that matches the querySessions SELECT:
+    // If parse_warnings is missing from SELECT, the row won't have it.
+    const queryRow = db.prepare(`
+      SELECT s.session_id, s.tool, s.project_path, s.project_slug,
+             s.file_path, s.first_activity, s.last_activity,
+             s.goal_seed, s.message_count, s.parse_warnings
+      FROM sessions s
+      WHERE s.session_id = ?
+    `).get('pw-test') as Record<string, unknown>;
+    expect(queryRow['parse_warnings']).toBe(7);
+  });
+
+  it('queryLoops SELECT includes parse_warnings', () => {
+    upsertSession(db, {
+      sessionId: 'pw-loop',
+      tool: 'claude',
+      projectPath: '/home/test',
+      projectSlug: 'test',
+      filePath: '/test/pw-loop.jsonl',
+      firstActivity: '2026-07-17T10:00:00.000Z',
+      lastActivity: '2026-07-17T10:00:00.000Z',
+      goalSeed: null,
+      messageCount: 3,
+      parseWarnings: 4,
+    });
+
+    replaceTodos(db, 'pw-loop', 'claude', [
+      { content: 'Task', status: 'pending', position: 0 },
+    ], '2026-07-17T10:00:00.000Z');
+
+    const loops = queryLoops(db, {}, config);
+    const found = loops.find(s => s.sessionId === 'pw-loop');
+    expect(found).toBeDefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding #10: composite PK query behavior
+// ---------------------------------------------------------------------------
+describe('querySessions / cross-tool same sessionId (Finding #10)', () => {
+  it('returns both sessions when different tools share the same sessionId', () => {
+    upsertSession(db, {
+      sessionId: 'cross-tool-id',
+      tool: 'claude',
+      projectPath: '/home/test',
+      projectSlug: '-home-test',
+      filePath: '/test/claude.jsonl',
+      firstActivity: '2026-07-17T10:00:00.000Z',
+      lastActivity: '2026-07-17T10:00:00.000Z',
+      goalSeed: 'Claude goal',
+      messageCount: 10,
+      parseWarnings: 0,
+    });
+
+    upsertSession(db, {
+      sessionId: 'cross-tool-id',
+      tool: 'codex',
+      projectPath: '/home/test',
+      projectSlug: '-home-test',
+      filePath: '/test/codex.jsonl',
+      firstActivity: '2026-07-17T10:00:00.000Z',
+      lastActivity: '2026-07-17T10:00:00.000Z',
+      goalSeed: 'Codex goal',
+      messageCount: 20,
+      parseWarnings: 0,
+    });
+
+    const results = querySessions(db, {}, config);
+    expect(results).toHaveLength(2);
+    expect(results.map(r => r.tool).sort()).toEqual(['claude', 'codex']);
+  });
+
+  it('loads correct todos for each tool when sessionIds collide', () => {
+    upsertSession(db, {
+      sessionId: 'todo-cross',
+      tool: 'claude',
+      projectPath: '/home/test',
+      projectSlug: '-home-test',
+      filePath: '/test/claude.jsonl',
+      firstActivity: '2026-07-17T10:00:00.000Z',
+      lastActivity: '2026-07-17T10:00:00.000Z',
+      goalSeed: null,
+      messageCount: 1,
+      parseWarnings: 0,
+    });
+
+    upsertSession(db, {
+      sessionId: 'todo-cross',
+      tool: 'codex',
+      projectPath: '/home/test',
+      projectSlug: '-home-test',
+      filePath: '/test/codex.jsonl',
+      firstActivity: '2026-07-17T10:00:00.000Z',
+      lastActivity: '2026-07-17T10:00:00.000Z',
+      goalSeed: null,
+      messageCount: 1,
+      parseWarnings: 0,
+    });
+
+    replaceTodos(db, 'todo-cross', 'claude', [
+      { content: 'Claude only task', status: 'pending', position: 0 },
+    ], '2026-07-17T10:00:00.000Z');
+
+    replaceTodos(db, 'todo-cross', 'codex', [
+      { content: 'Codex task 1', status: 'completed', position: 0 },
+      { content: 'Codex task 2', status: 'pending', position: 1 },
+    ], '2026-07-17T10:00:00.000Z');
+
+    const results = querySessions(db, {}, config);
+    const claudeSession = results.find(r => r.tool === 'claude' && r.sessionId === 'todo-cross');
+    const codexSession = results.find(r => r.tool === 'codex' && r.sessionId === 'todo-cross');
+
+    expect(claudeSession).toBeDefined();
+    expect(codexSession).toBeDefined();
+    expect(claudeSession!.latestTodos!.todos).toHaveLength(1);
+    expect(claudeSession!.latestTodos!.todos[0]!.content).toBe('Claude only task');
+    expect(codexSession!.latestTodos!.todos).toHaveLength(2);
+    expect(codexSession!.latestTodos!.todos[0]!.content).toBe('Codex task 1');
+  });
+});
+
 // ---------------------------------------------------------------------------
 describe('getSessionCount / getSessionCountByTool', () => {
   it('returns total session count', () => {

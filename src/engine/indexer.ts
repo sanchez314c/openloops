@@ -181,7 +181,7 @@ export class Indexer {
           const parsed = await adapter.parse(session, this.config, incremental);
 
           if (parsed) {
-            this.persistParsedSession(parsed, session);
+            this.persistParsedSession(parsed, session, !incremental);
 
             callback?.({
               type: 'session_indexed',
@@ -273,7 +273,7 @@ export class Indexer {
             try {
               const parsed = await adapter.parse(session, this.config, incremental);
               if (parsed) {
-                this.persistParsedSession(parsed, session);
+                this.persistParsedSession(parsed, session, !incremental);
               }
               indexedFiles++;
             } catch {
@@ -334,12 +334,15 @@ export class Indexer {
     this.db.close();
   }
 
-  /** Persist a parsed session and its todos into the database. */
-  private persistParsedSession(parsed: ParsedSession, session: DiscoveredSession): void {
+  /** Persist a parsed session and its todos into the database.
+   *  @param isFullReparse - true when the entire file was re-parsed (not incremental).
+   *    On full reparse, if no todos were found, existing todo rows are cleared so
+   *    stale data from a previous parse does not survive. */
+  private persistParsedSession(parsed: ParsedSession, session: DiscoveredSession, isFullReparse = false): void {
     upsertSession(this.db, {
       sessionId: session.sessionId,
       tool: session.tool,
-      projectPath: session.projectPath,
+      projectPath: parsed.projectPathOverride || session.projectPath,
       projectSlug: session.projectSlug,
       filePath: session.filePath,
       firstActivity: parsed.firstActivity,
@@ -347,12 +350,14 @@ export class Indexer {
       goalSeed: parsed.goalSeed,
       messageCount: parsed.messageCount,
       parseWarnings: parsed.parseWarnings,
+      isIncremental: !isFullReparse,
     });
 
     if (parsed.latestTodos) {
       replaceTodos(
         this.db,
         session.sessionId,
+        session.tool,
         parsed.latestTodos.todos.map((t, i) => ({
           content: t.content,
           status: t.status,
@@ -362,6 +367,10 @@ export class Indexer {
         })),
         parsed.latestTodos.timestamp,
       );
+    } else if (isFullReparse) {
+      // Full reparse found no TodoWrite — clear any stale todos from a
+      // previous index run. Uses current time as the "empty" snapshot timestamp.
+      replaceTodos(this.db, session.sessionId, session.tool, [], new Date().toISOString());
     }
 
     // Update indexer progress — use session-specific key for DB-backed tools

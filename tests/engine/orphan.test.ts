@@ -68,7 +68,7 @@ describe('detectOrphans / classification', () => {
   it('dead session with pending todos = dead_with_pending_todos', () => {
     const database = freshDb(DEFAULT_CONFIG);
     insertSession(database, 'dead-pending', minutesAgo(120)); // 2h ago = dead
-    replaceTodos(database, 'dead-pending', [
+    replaceTodos(database, 'dead-pending', 'claude', [
       { content: 'Unfinished work', status: 'pending', position: 0 },
     ], minutesAgo(120));
 
@@ -84,7 +84,7 @@ describe('detectOrphans / classification', () => {
   it('dead session with in_progress todos = dead_with_pending_todos', () => {
     const database = freshDb(DEFAULT_CONFIG);
     insertSession(database, 'dead-wip', minutesAgo(60));
-    replaceTodos(database, 'dead-wip', [
+    replaceTodos(database, 'dead-wip', 'claude', [
       { content: 'In progress task', status: 'in_progress', position: 0 },
     ], minutesAgo(60));
 
@@ -97,7 +97,7 @@ describe('detectOrphans / classification', () => {
     const database = freshDb(idleConfig);
     // 45 min ago: live (45 < 120) but idle (45 >= 10)
     insertSession(database, 'idle-incomplete', minutesAgo(45));
-    replaceTodos(database, 'idle-incomplete', [
+    replaceTodos(database, 'idle-incomplete', 'claude', [
       { content: 'Stalled task', status: 'pending', position: 0 },
     ], minutesAgo(45));
 
@@ -131,7 +131,7 @@ describe('detectOrphans / non-orphan cases', () => {
   it('dead session with only completed todos is NOT orphaned', () => {
     const database = freshDb(DEFAULT_CONFIG);
     insertSession(database, 'dead-completed', minutesAgo(120));
-    replaceTodos(database, 'dead-completed', [
+    replaceTodos(database, 'dead-completed', 'claude', [
       { content: 'Done task A', status: 'completed', position: 0 },
       { content: 'Done task B', status: 'completed', position: 1 },
     ], minutesAgo(120));
@@ -146,7 +146,7 @@ describe('detectOrphans / non-orphan cases', () => {
     const database = freshDb(idleConfig);
     // 5 min ago: live (5 < 120) and active (5 < 10)
     insertSession(database, 'live-active', minutesAgo(5));
-    replaceTodos(database, 'live-active', [
+    replaceTodos(database, 'live-active', 'claude', [
       { content: 'Active task', status: 'pending', position: 0 },
     ], minutesAgo(5));
 
@@ -179,13 +179,13 @@ describe('detectOrphans / sort order', () => {
 
     // dead_with_pending_todos (dead, pending todos)
     insertSession(database, 'dead-pending', minutesAgo(180));
-    replaceTodos(database, 'dead-pending', [
+    replaceTodos(database, 'dead-pending', 'claude', [
       { content: 'Task', status: 'pending', position: 0 },
     ], minutesAgo(180));
 
     // idle_with_incomplete_todos (live but idle, pending todos)
     insertSession(database, 'idle-inc', minutesAgo(45));
-    replaceTodos(database, 'idle-inc', [
+    replaceTodos(database, 'idle-inc', 'claude', [
       { content: 'Task', status: 'in_progress', position: 0 },
     ], minutesAgo(45));
 
@@ -207,12 +207,12 @@ describe('detectOrphans / sort order', () => {
 
     // Two dead sessions with pending todos, different ages
     insertSession(database, 'dead-older', minutesAgo(300));
-    replaceTodos(database, 'dead-older', [
+    replaceTodos(database, 'dead-older', 'claude', [
       { content: 'Task', status: 'pending', position: 0 },
     ], minutesAgo(300));
 
     insertSession(database, 'dead-newer', minutesAgo(60));
-    replaceTodos(database, 'dead-newer', [
+    replaceTodos(database, 'dead-newer', 'claude', [
       { content: 'Task', status: 'pending', position: 0 },
     ], minutesAgo(60));
 
@@ -234,12 +234,12 @@ describe('detectOrphans / date range', () => {
     const database = freshDb(DEFAULT_CONFIG);
 
     insertSession(database, 'in-range', minutesAgo(60), 'In range');
-    replaceTodos(database, 'in-range', [
+    replaceTodos(database, 'in-range', 'claude', [
       { content: 'Task', status: 'pending', position: 0 },
     ], minutesAgo(60));
 
     insertSession(database, 'out-range', '2026-06-01T10:00:00.000Z', 'Out of range');
-    replaceTodos(database, 'out-range', [
+    replaceTodos(database, 'out-range', 'claude', [
       { content: 'Task', status: 'pending', position: 0 },
     ], '2026-06-01T10:00:00.000Z');
 

@@ -54,7 +54,7 @@ describe('openDatabase', () => {
       .get() as { value: string } | undefined;
 
     expect(row).toBeDefined();
-    expect(row!.value).toBe('1');
+    expect(row!.value).toBe('2');
   });
 
   it('is idempotent (calling twice does not error)', () => {
@@ -131,7 +131,7 @@ describe('replaceTodos', () => {
   });
 
   it('inserts todos for a session', () => {
-    replaceTodos(db, 'todo-s1', [
+    replaceTodos(db, 'todo-s1', 'claude', [
       { content: 'Task A', status: 'pending', position: 0 },
       { content: 'Task B', status: 'completed', position: 1 },
     ], '2026-07-17T09:00:00.000Z');
@@ -145,12 +145,12 @@ describe('replaceTodos', () => {
   });
 
   it('replaces all existing todos (delete + re-insert)', () => {
-    replaceTodos(db, 'todo-s1', [
+    replaceTodos(db, 'todo-s1', 'claude', [
       { content: 'Old task 1', status: 'pending', position: 0 },
       { content: 'Old task 2', status: 'pending', position: 1 },
     ], '2026-07-17T09:00:00.000Z');
 
-    replaceTodos(db, 'todo-s1', [
+    replaceTodos(db, 'todo-s1', 'claude', [
       { content: 'New task only', status: 'in_progress', position: 0 },
     ], '2026-07-17T10:00:00.000Z');
 
@@ -161,7 +161,7 @@ describe('replaceTodos', () => {
   });
 
   it('stores optional activeForm and priority fields', () => {
-    replaceTodos(db, 'todo-s1', [
+    replaceTodos(db, 'todo-s1', 'claude', [
       { content: 'T1', status: 'in_progress', activeForm: 'coding main.ts', position: 0 },
       { content: 'T2', status: 'pending', priority: 'high', position: 1 },
     ], '2026-07-17T09:00:00.000Z');
@@ -218,5 +218,144 @@ describe('updateIndexerProgress / getIndexerProgress', () => {
 
   it('returns null for unknown file paths', () => {
     expect(getIndexerProgress(db, '/no/such/file.jsonl')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finding #10: Cross-tool session-ID collision — composite PK (tool, session_id)
+// ---------------------------------------------------------------------------
+describe('composite PK (tool, session_id) — Finding #10', () => {
+  const baseSession = {
+    projectPath: '/home/test',
+    projectSlug: '-home-test',
+    filePath: '/test/shared-id.jsonl',
+    firstActivity: '2026-07-17T08:00:00.000Z',
+    lastActivity: '2026-07-17T09:00:00.000Z',
+    goalSeed: null,
+    parseWarnings: 0,
+  };
+
+  it('two tools with the same sessionId coexist as separate rows', () => {
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'same-uuid',
+      tool: 'claude',
+      goalSeed: 'Claude goal',
+      messageCount: 10,
+    });
+
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'same-uuid',
+      tool: 'codex',
+      goalSeed: 'Codex goal',
+      messageCount: 77,
+    });
+
+    // Both must exist
+    const rows = db.prepare(
+      'SELECT tool, goal_seed, message_count FROM sessions WHERE session_id = ?'
+    ).all('same-uuid') as Array<{ tool: string; goal_seed: string | null; message_count: number }>;
+
+    expect(rows).toHaveLength(2);
+
+    const claude = rows.find(r => r.tool === 'claude');
+    const codex = rows.find(r => r.tool === 'codex');
+    expect(claude).toBeDefined();
+    expect(codex).toBeDefined();
+    expect(claude!.message_count).toBe(10);
+    expect(codex!.message_count).toBe(77);
+    expect(claude!.goal_seed).toBe('Claude goal');
+    expect(codex!.goal_seed).toBe('Codex goal');
+  });
+
+  it('upsert updates only the matching (tool, session_id) row', () => {
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'shared-id',
+      tool: 'claude',
+      messageCount: 5,
+    });
+
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'shared-id',
+      tool: 'codex',
+      messageCount: 3,
+    });
+
+    // Update claude's row only
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'shared-id',
+      tool: 'claude',
+      messageCount: 50,
+      lastActivity: '2026-07-17T12:00:00.000Z',
+    });
+
+    const rows = db.prepare(
+      'SELECT tool, message_count FROM sessions WHERE session_id = ?'
+    ).all('shared-id') as Array<{ tool: string; message_count: number }>;
+
+    expect(rows).toHaveLength(2);
+    expect(rows.find(r => r.tool === 'claude')!.message_count).toBe(50);
+    expect(rows.find(r => r.tool === 'codex')!.message_count).toBe(3);
+  });
+
+  it('todos are scoped per (tool, session_id) — each tool has independent todos', () => {
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'todo-collision',
+      tool: 'claude',
+      messageCount: 1,
+    });
+
+    upsertSession(db, {
+      ...baseSession,
+      sessionId: 'todo-collision',
+      tool: 'codex',
+      messageCount: 1,
+    });
+
+    replaceTodos(db, 'todo-collision', 'claude', [
+      { content: 'Claude task A', status: 'pending', position: 0 },
+    ], '2026-07-17T10:00:00.000Z');
+
+    replaceTodos(db, 'todo-collision', 'codex', [
+      { content: 'Codex task X', status: 'completed', position: 0 },
+      { content: 'Codex task Y', status: 'pending', position: 1 },
+    ], '2026-07-17T10:00:00.000Z');
+
+    // Claude should have 1 todo, Codex should have 2
+    const claudeTodos = db.prepare(
+      'SELECT content FROM todos WHERE session_id = ? AND tool = ? ORDER BY position'
+    ).all('todo-collision', 'claude') as Array<{ content: string }>;
+    const codexTodos = db.prepare(
+      'SELECT content FROM todos WHERE session_id = ? AND tool = ? ORDER BY position'
+    ).all('todo-collision', 'codex') as Array<{ content: string }>;
+
+    expect(claudeTodos).toHaveLength(1);
+    expect(claudeTodos[0]!.content).toBe('Claude task A');
+    expect(codexTodos).toHaveLength(2);
+    expect(codexTodos[0]!.content).toBe('Codex task X');
+
+    // Replacing Claude's todos should not affect Codex's
+    replaceTodos(db, 'todo-collision', 'claude', [
+      { content: 'Claude task B', status: 'in_progress', position: 0 },
+      { content: 'Claude task C', status: 'pending', position: 1 },
+    ], '2026-07-17T11:00:00.000Z');
+
+    const codexTodosAfter = db.prepare(
+      'SELECT content FROM todos WHERE session_id = ? AND tool = ? ORDER BY position'
+    ).all('todo-collision', 'codex') as Array<{ content: string }>;
+    expect(codexTodosAfter).toHaveLength(2);
+  });
+
+  it('schema version is 2 after migration', () => {
+    const row = db
+      .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
+      .get() as { value: string } | undefined;
+    expect(row).toBeDefined();
+    expect(row!.value).toBe('2');
   });
 });

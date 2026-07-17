@@ -7,231 +7,138 @@
  */
 
 import type Database from 'better-sqlite3';
-import type {
-  Session,
-  TodoItem,
-  TodoSnapshot,
-  DateRangeQuery,
-  DatePreset,
-  LoopsConfig,
-} from '../types.js';
+import type { Session, TodoItem, TodoSnapshot, DateRangeQuery, DatePreset, LoopsConfig } from '../types.js';
 
-/** Raw session row from SQLite. */
 interface SessionRow {
-  session_id: string;
-  tool: string;
-  project_path: string;
-  project_slug: string;
-  file_path: string;
-  first_activity: string;
-  last_activity: string;
-  goal_seed: string | null;
-  message_count: number;
-  parse_warnings: number;
+  session_id: string; tool: string; project_path: string; project_slug: string;
+  file_path: string; first_activity: string; last_activity: string;
+  goal_seed: string | null; message_count: number; parse_warnings: number;
+  todo_snapshot_ts: string | null;
 }
 
-/** Raw todo row from SQLite. */
 interface TodoRow {
-  session_id: string;
-  content: string;
-  status: string;
-  active_form: string | null;
-  priority: string | null;
-  position: number;
-  snapshot_timestamp: string;
+  session_id: string; tool: string; content: string; status: string;
+  active_form: string | null; priority: string | null; position: number; snapshot_timestamp: string;
 }
 
-/** Resolve a date preset to a DateRangeQuery. */
+function todoKey(tool: string, sessionId: string): string { return `${tool}:${sessionId}`; }
+
 export function resolvePreset(preset: DatePreset): DateRangeQuery {
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-
   switch (preset) {
-    case 'today':
-      return { from: today + 'T00:00:00.000Z', to: today + 'T23:59:59.999Z' };
-    case 'week': {
-      const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      return { from: weekAgo.toISOString(), to: now.toISOString() };
+    case 'today': {
+      const s = new Date(now); s.setHours(0,0,0,0);
+      const e = new Date(now); e.setHours(23,59,59,999);
+      return { from: s.toISOString(), to: e.toISOString() };
     }
-    case 'month': {
-      const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      return { from: monthAgo.toISOString(), to: now.toISOString() };
-    }
-    case 'all':
-      return {};
+    case 'week': { const w = new Date(now.getTime() - 7*86400000); return { from: w.toISOString(), to: now.toISOString() }; }
+    case 'month': { const m = new Date(now.getTime() - 30*86400000); return { from: m.toISOString(), to: now.toISOString() }; }
+    case 'all': return {};
   }
 }
 
-/** Build WHERE clause for date range filtering. */
 function buildDateFilter(range: DateRangeQuery): { clause: string; params: Record<string, string> } {
-  const conditions: string[] = [];
-  const params: Record<string, string> = {};
-
-  if (range.from) {
-    conditions.push('s.last_activity >= @from');
-    params['from'] = range.from;
-  }
-  if (range.to) {
-    conditions.push('s.last_activity <= @to');
-    params['to'] = range.to;
-  }
-
-  return {
-    clause: conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '',
-    params,
-  };
+  const conditions: string[] = []; const params: Record<string, string> = {};
+  if (range.from) { conditions.push('s.last_activity >= @from'); params['from'] = range.from; }
+  if (range.to) { conditions.push('s.last_activity <= @to'); params['to'] = range.to; }
+  return { clause: conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '', params };
 }
 
-/**
- * Query sessions within a date range.
- * Uses indexed last_activity column for efficient filtering.
- */
-export function querySessions(
-  db: Database.Database,
-  range: DateRangeQuery,
-  config: LoopsConfig,
-): Session[] {
+export function querySessions(db: Database.Database, range: DateRangeQuery, config: LoopsConfig): Session[] {
   const { clause, params } = buildDateFilter(range);
-
   const rows = db.prepare(`
-    SELECT s.session_id, s.tool, s.project_path, s.project_slug,
-           s.file_path, s.first_activity, s.last_activity,
-           s.goal_seed, s.message_count
-    FROM sessions s
-    ${clause}
-    ORDER BY s.last_activity DESC
+    SELECT s.session_id, s.tool, s.project_path, s.project_slug, s.file_path,
+           s.first_activity, s.last_activity, s.goal_seed, s.message_count,
+           s.parse_warnings, s.todo_snapshot_ts
+    FROM sessions s ${clause} ORDER BY s.last_activity DESC
   `).all(params) as SessionRow[];
 
-  // Batch-load todos for all sessions
-  const sessionIds = rows.map(r => r.session_id);
-  const todosMap = loadTodosForSessions(db, sessionIds);
-
+  const keys = rows.map(r => ({ tool: r.tool, sessionId: r.session_id }));
+  const todosMap = loadTodosForSessions(db, keys);
   const now = Date.now();
 
   return rows.map(row => {
-    const todos = todosMap.get(row.session_id);
-    const lastActivityMs = new Date(row.last_activity).getTime();
-    const ageMinutes = (now - lastActivityMs) / 60_000;
+    const todos = todosMap.get(todoKey(row.tool, row.session_id));
+    const ageMin = (now - new Date(row.last_activity).getTime()) / 60_000;
+
+    // Distinguish empty-vs-absent: todo_snapshot_ts is set when replaceTodos
+    // was called (even with an empty array). If it's set but no todo rows
+    // exist, the agent explicitly cleared all todos — return empty snapshot.
+    let latestTodos: TodoSnapshot | null;
+    if (todos) {
+      latestTodos = todos;
+    } else if (row.todo_snapshot_ts) {
+      // Had todo data at some point, now empty (agent cleared all todos)
+      latestTodos = { todos: [], timestamp: row.todo_snapshot_ts };
+    } else {
+      // Never had todo data at all
+      latestTodos = null;
+    }
 
     return {
-      sessionId: row.session_id,
-      tool: row.tool as Session['tool'],
-      projectPath: row.project_path,
-      projectSlug: row.project_slug,
-      filePath: row.file_path,
-      lastActivity: row.last_activity,
-      live: ageMinutes <= config.livenessThresholdMinutes,
-      goalSeed: row.goal_seed,
-      latestTodos: todos ?? null,
-      messageCount: row.message_count,
-      firstActivity: row.first_activity,
+      sessionId: row.session_id, tool: row.tool as Session['tool'],
+      projectPath: row.project_path, projectSlug: row.project_slug,
+      filePath: row.file_path, lastActivity: row.last_activity,
+      live: ageMin <= config.livenessThresholdMinutes, goalSeed: row.goal_seed,
+      latestTodos, messageCount: row.message_count, firstActivity: row.first_activity,
     };
   });
 }
 
-/**
- * Query loops (sessions with todos) within a date range.
- * Only returns sessions that have todo data.
- */
-export function queryLoops(
-  db: Database.Database,
-  range: DateRangeQuery,
-  config: LoopsConfig,
-): Session[] {
+export function queryLoops(db: Database.Database, range: DateRangeQuery, config: LoopsConfig): Session[] {
   const { clause, params } = buildDateFilter(range);
-
   const rows = db.prepare(`
-    SELECT DISTINCT s.session_id, s.tool, s.project_path, s.project_slug,
-           s.file_path, s.first_activity, s.last_activity,
-           s.goal_seed, s.message_count
-    FROM sessions s
-    INNER JOIN todos t ON s.session_id = t.session_id
-    ${clause}
-    ORDER BY s.last_activity DESC
+    SELECT DISTINCT s.session_id, s.tool, s.project_path, s.project_slug, s.file_path, s.first_activity, s.last_activity, s.goal_seed, s.message_count, s.parse_warnings
+    FROM sessions s INNER JOIN todos t ON s.session_id = t.session_id AND s.tool = t.tool
+    ${clause} ORDER BY s.last_activity DESC
   `).all(params) as SessionRow[];
 
-  const sessionIds = rows.map(r => r.session_id);
-  const todosMap = loadTodosForSessions(db, sessionIds);
+  const keys = rows.map(r => ({ tool: r.tool, sessionId: r.session_id }));
+  const todosMap = loadTodosForSessions(db, keys);
   const now = Date.now();
 
   return rows.map(row => {
-    const todos = todosMap.get(row.session_id);
-    const lastActivityMs = new Date(row.last_activity).getTime();
-    const ageMinutes = (now - lastActivityMs) / 60_000;
-
+    const todos = todosMap.get(todoKey(row.tool, row.session_id));
+    const ageMin = (now - new Date(row.last_activity).getTime()) / 60_000;
     return {
-      sessionId: row.session_id,
-      tool: row.tool as Session['tool'],
-      projectPath: row.project_path,
-      projectSlug: row.project_slug,
-      filePath: row.file_path,
-      lastActivity: row.last_activity,
-      live: ageMinutes <= config.livenessThresholdMinutes,
-      goalSeed: row.goal_seed,
-      latestTodos: todos ?? null,
-      messageCount: row.message_count,
-      firstActivity: row.first_activity,
+      sessionId: row.session_id, tool: row.tool as Session['tool'],
+      projectPath: row.project_path, projectSlug: row.project_slug,
+      filePath: row.file_path, lastActivity: row.last_activity,
+      live: ageMin <= config.livenessThresholdMinutes, goalSeed: row.goal_seed,
+      latestTodos: todos ?? null, messageCount: row.message_count, firstActivity: row.first_activity,
     };
   });
 }
 
-/** Load todos for a batch of session IDs. */
-function loadTodosForSessions(
-  db: Database.Database,
-  sessionIds: string[],
-): Map<string, TodoSnapshot> {
+function loadTodosForSessions(db: Database.Database, sessionKeys: Array<{ tool: string; sessionId: string }>): Map<string, TodoSnapshot> {
   const map = new Map<string, TodoSnapshot>();
-  if (sessionIds.length === 0) return map;
-
-  // SQLite has a limit on the number of host parameters; batch if needed
+  if (sessionKeys.length === 0) return map;
+  const uniqueIds = [...new Set(sessionKeys.map(k => k.sessionId))];
   const batchSize = 500;
-  for (let i = 0; i < sessionIds.length; i += batchSize) {
-    const batch = sessionIds.slice(i, i + batchSize);
+  for (let i = 0; i < uniqueIds.length; i += batchSize) {
+    const batch = uniqueIds.slice(i, i + batchSize);
     const placeholders = batch.map(() => '?').join(',');
-
-    const rows = db.prepare(`
-      SELECT session_id, content, status, active_form, priority, position, snapshot_timestamp
-      FROM todos
-      WHERE session_id IN (${placeholders})
-      ORDER BY session_id, position
-    `).all(...batch) as TodoRow[];
-
+    const rows = db.prepare(`SELECT session_id, tool, content, status, active_form, priority, position, snapshot_timestamp FROM todos WHERE session_id IN (${placeholders}) ORDER BY tool, session_id, position`).all(...batch) as TodoRow[];
     for (const row of rows) {
-      let snapshot = map.get(row.session_id);
-      if (!snapshot) {
-        snapshot = { todos: [], timestamp: row.snapshot_timestamp };
-        map.set(row.session_id, snapshot);
-      }
-
-      const todo: TodoItem = {
-        content: row.content,
-        status: row.status as TodoItem['status'],
-      };
+      const key = todoKey(row.tool, row.session_id);
+      let snapshot = map.get(key);
+      if (!snapshot) { snapshot = { todos: [], timestamp: row.snapshot_timestamp }; map.set(key, snapshot); }
+      const todo: TodoItem = { content: row.content, status: row.status as TodoItem['status'] };
       if (row.active_form) todo.activeForm = row.active_form;
       if (row.priority) todo.priority = row.priority;
-
       snapshot.todos.push(todo);
     }
   }
-
   return map;
 }
 
-/** Get total session count in the index. */
 export function getSessionCount(db: Database.Database): number {
-  const row = db.prepare('SELECT COUNT(*) as cnt FROM sessions').get() as { cnt: number };
-  return row.cnt;
+  return (db.prepare('SELECT COUNT(*) as cnt FROM sessions').get() as { cnt: number }).cnt;
 }
 
-/** Get session count by tool. */
 export function getSessionCountByTool(db: Database.Database): Record<string, number> {
-  const rows = db.prepare(
-    'SELECT tool, COUNT(*) as cnt FROM sessions GROUP BY tool'
-  ).all() as Array<{ tool: string; cnt: number }>;
-
+  const rows = db.prepare('SELECT tool, COUNT(*) as cnt FROM sessions GROUP BY tool').all() as Array<{ tool: string; cnt: number }>;
   const result: Record<string, number> = {};
-  for (const row of rows) {
-    result[row.tool] = row.cnt;
-  }
+  for (const row of rows) result[row.tool] = row.cnt;
   return result;
 }
