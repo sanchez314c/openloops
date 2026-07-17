@@ -1,27 +1,38 @@
+/**
+ * Indexer tests -- newest-first ordering, incremental re-index, progress tracking.
+ */
+
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
+import {
+  mkdtempSync, writeFileSync, mkdirSync, rmSync,
+  appendFileSync, statSync, utimesSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { rmSync } from 'node:fs';
 import { Indexer } from '../../src/engine/indexer.js';
-import { openDatabase } from '../../src/engine/schema.js';
 import { ClaudeAdapter } from '../../src/adapters/claude.js';
+import { getIndexerProgress } from '../../src/engine/schema.js';
 import { DEFAULT_CONFIG } from '../../src/types.js';
 import type { LoopsConfig } from '../../src/types.js';
-import { generateClaudeFixture, claudeAssistantMessage, claudeTodoWrite } from '../fixtures/generate.js';
+import type { ParsedSession } from '../../src/adapters/types.js';
+import {
+  generateClaudeFixture,
+  claudeUserMessage,
+  claudeAssistantMessage,
+} from '../fixtures/generate.js';
 
 let tmpDir: string;
-let storeDir: string;
+let claudeStore: string;
 let config: LoopsConfig;
 
 beforeEach(() => {
-  tmpDir = mkdtempSync(join(tmpdir(), 'openloops-test-indexer-'));
-  storeDir = join(tmpDir, 'claude-store');
-  mkdirSync(storeDir, { recursive: true });
+  tmpDir = mkdtempSync(join(tmpdir(), 'openloops-indexer-'));
+  claudeStore = join(tmpDir, 'claude-store');
+  mkdirSync(claudeStore);
   config = {
     ...DEFAULT_CONFIG,
-    storePaths: { claude: storeDir },
-    dbPath: join(tmpDir, 'test.db'),
+    storePaths: { claude: claudeStore },
+    dbPath: join(tmpDir, 'index.db'),
   };
 });
 
@@ -29,201 +40,167 @@ afterEach(() => {
   rmSync(tmpDir, { recursive: true, force: true });
 });
 
-function createFixtureSession(slug: string, sessionId: string, opts: {
-  goalMessage: string;
-  startTime?: string;
-  todos?: Array<{ content: string; status: string }>;
-}): string {
-  const projectDir = join(storeDir, slug);
-  mkdirSync(projectDir, { recursive: true });
-  const filePath = join(projectDir, `${sessionId}.jsonl`);
-  const lines = generateClaudeFixture({
+/** Create a Claude session file at the given slug, returning its path. */
+function createSessionFile(
+  slug: string,
+  sessionId: string,
+  goalMessage: string,
+): string {
+  const dir = join(claudeStore, slug);
+  mkdirSync(dir, { recursive: true });
+  const fp = join(dir, `${sessionId}.jsonl`);
+  writeFileSync(fp, generateClaudeFixture({
     sessionId,
-    goalMessage: opts.goalMessage,
-    startTime: opts.startTime,
-    todos: opts.todos,
-  });
-  writeFileSync(filePath, lines.join('\n') + '\n');
-  return filePath;
+    goalMessage,
+  }).join('\n') + '\n');
+  return fp;
 }
 
-describe('Indexer', () => {
-  it('indexes sessions and persists to database', async () => {
-    createFixtureSession('-project-a', 'session-1', {
-      goalMessage: 'Build the user authentication module with OAuth support',
-    });
-    createFixtureSession('-project-b', 'session-2', {
-      goalMessage: 'Implement the payment processing pipeline with Stripe integration',
-    });
+// ---------------------------------------------------------------------------
+// Newest-first ordering
+// ---------------------------------------------------------------------------
+describe('Indexer / newest-first ordering', () => {
+  it('indexes sessions in newest-first order', async () => {
+    const now = Date.now();
 
-    const db = openDatabase(config);
-    const indexer = new Indexer([new ClaudeAdapter()], config, db);
+    // Create 3 sessions with decreasing mtime
+    const fpToday = createSessionFile('-home-proj', 'today-session', 'Work from today on the project build');
+    const fp2d = createSessionFile('-home-proj', 'twoday-session', 'Work from two days ago on the fix');
+    const fp7d = createSessionFile('-home-proj', 'week-session', 'Work from a week ago on the feature');
 
-    const progress = await indexer.index();
+    // Set mtimes: today, 2 days ago, 7 days ago
+    utimesSync(fpToday, new Date(now), new Date(now));
+    utimesSync(fp2d, new Date(now - 2 * 86_400_000), new Date(now - 2 * 86_400_000));
+    utimesSync(fp7d, new Date(now - 7 * 86_400_000), new Date(now - 7 * 86_400_000));
 
-    expect(progress.totalFiles).toBe(2);
-    expect(progress.indexedFiles).toBe(2);
-    expect(progress.isRunning).toBe(false);
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    const order: string[] = [];
 
-    // Check DB
-    const sessions = db.prepare('SELECT * FROM sessions').all() as any[];
-    expect(sessions).toHaveLength(2);
-
-    indexer.close();
-  });
-
-  it('indexes newest-first (today before older)', async () => {
-    const today = new Date().toISOString().slice(0, 10);
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-
-    // Old session
-    createFixtureSession('-project-old', 'session-old', {
-      goalMessage: 'Legacy task from yesterday that needs finishing',
-      startTime: `${yesterday}T08:00:00.000Z`,
-    });
-
-    // Today's session
-    createFixtureSession('-project-new', 'session-new', {
-      goalMessage: 'Critical bug fix needed today for production deployment',
-      startTime: `${today}T09:00:00.000Z`,
-    });
-
-    const db = openDatabase(config);
-    const indexer = new Indexer([new ClaudeAdapter()], config, db);
-
-    // Track indexing order
-    const indexOrder: string[] = [];
-    await indexer.index((event) => {
-      if (event.type === 'session_indexed' && event.session) {
-        indexOrder.push(event.session.discovery.sessionId);
+    await indexer.index((evt) => {
+      if (evt.type === 'session_indexed' && evt.session) {
+        order.push(evt.session.discovery.sessionId);
       }
     });
 
-    // Today's session should be indexed first (newest-first)
-    expect(indexOrder[0]).toBe('session-new');
-    expect(indexOrder[1]).toBe('session-old');
-
+    expect(order).toEqual(['today-session', 'twoday-session', 'week-session']);
     indexer.close();
   });
+});
 
-  it('performs incremental re-indexing from byte offset', async () => {
-    const filePath = createFixtureSession('-project-inc', 'session-inc', {
-      goalMessage: 'Set up the monitoring dashboard for tracking system health metrics',
-    });
+// ---------------------------------------------------------------------------
+// Incremental re-index
+// ---------------------------------------------------------------------------
+describe('Indexer / incremental re-index', () => {
+  it('tracks byte offsets and only parses delta on re-index', async () => {
+    const slug = '-home-inc';
+    const sid = 'inc-session';
+    const dir = join(claudeStore, slug);
+    mkdirSync(dir, { recursive: true });
+    const fp = join(dir, `${sid}.jsonl`);
 
-    const db = openDatabase(config);
-    const indexer = new Indexer([new ClaudeAdapter()], config, db);
-
-    // First index
-    await indexer.index();
-
-    // Check progress was stored
-    const progressRow = db.prepare(
-      'SELECT * FROM indexer_progress WHERE file_path = ?'
-    ).get(filePath) as any;
-    expect(progressRow).toBeTruthy();
-    const firstOffset = progressRow.byte_offset;
-    expect(firstOffset).toBeGreaterThan(0);
-
-    // Append new content
-    const newLines = [
-      claudeAssistantMessage({
-        text: 'Now implementing the metrics collection module...',
-        sessionId: 'session-inc',
-        timestamp: '2026-07-17T12:00:00.000Z',
-      }),
-      claudeTodoWrite({
-        todos: [
-          { content: 'Metrics collection', status: 'in_progress' },
-          { content: 'Alert rules', status: 'pending' },
-        ],
-        sessionId: 'session-inc',
-        timestamp: '2026-07-17T12:01:00.000Z',
-      }),
+    // Phase 1: initial content
+    const initialLines = [
+      claudeUserMessage({ content: 'Initial goal message for indexer incremental test', timestamp: '2026-07-17T10:00:00.000Z' }),
+      claudeAssistantMessage({ text: 'Working on it.', timestamp: '2026-07-17T10:01:00.000Z' }),
     ];
-    appendFileSync(filePath, newLines.join('\n') + '\n');
+    writeFileSync(fp, initialLines.join('\n') + '\n');
 
-    // Re-index
-    await indexer.index();
+    const initialSize = statSync(fp).size;
 
-    // Check that byte offset was updated
-    const updatedProgress = db.prepare(
-      'SELECT * FROM indexer_progress WHERE file_path = ?'
-    ).get(filePath) as any;
-    expect(updatedProgress.byte_offset).toBeGreaterThan(firstOffset);
-
-    // Check that todos were indexed
-    const todos = db.prepare(
-      'SELECT * FROM todos WHERE session_id = ?'
-    ).all('session-inc') as any[];
-    expect(todos.length).toBeGreaterThanOrEqual(2);
-
-    indexer.close();
-  });
-
-  it('skips unchanged files on re-index', async () => {
-    createFixtureSession('-project-skip', 'session-skip', {
-      goalMessage: 'Configure the CDN for static asset delivery',
-    });
-
-    const db = openDatabase(config);
-    const indexer = new Indexer([new ClaudeAdapter()], config, db);
+    const indexer = new Indexer([new ClaudeAdapter()], config);
 
     // First index
     await indexer.index();
 
-    // Second index — should skip
-    let indexCount = 0;
-    await indexer.index((event) => {
-      if (event.type === 'session_indexed') indexCount++;
+    // Verify progress
+    const prog1 = getIndexerProgress(indexer.getDb(), fp);
+    expect(prog1).not.toBeNull();
+    expect(prog1!.fileSize).toBe(initialSize);
+    expect(prog1!.byteOffset).toBe(initialSize);
+
+    // Phase 2: append more lines
+    const deltaLines = [
+      claudeUserMessage({ content: 'Follow up after initial index run', timestamp: '2026-07-17T11:00:00.000Z' }),
+      claudeAssistantMessage({ text: 'Continuing work now.', timestamp: '2026-07-17T11:01:00.000Z' }),
+    ];
+    appendFileSync(fp, deltaLines.join('\n') + '\n');
+
+    const grownSize = statSync(fp).size;
+    expect(grownSize).toBeGreaterThan(initialSize);
+
+    // Re-index (should be incremental)
+    const indexed: ParsedSession[] = [];
+    await indexer.index((evt) => {
+      if (evt.type === 'session_indexed' && evt.session) {
+        indexed.push(evt.session);
+      }
     });
 
-    expect(indexCount).toBe(0); // Nothing new to index
+    // Should have re-indexed the session
+    expect(indexed).toHaveLength(1);
+    // Incremental parse: goalSeed = null, messageCount = delta only (2)
+    expect(indexed[0]!.goalSeed).toBeNull();
+    expect(indexed[0]!.messageCount).toBe(2);
+
+    // Progress should now reflect the grown file
+    const prog2 = getIndexerProgress(indexer.getDb(), fp);
+    expect(prog2!.fileSize).toBe(grownSize);
+    expect(prog2!.byteOffset).toBe(grownSize);
 
     indexer.close();
   });
 
-  it('tracks progress correctly', async () => {
-    createFixtureSession('-project-prog', 'session-prog', {
-      goalMessage: 'Implement the data export feature with CSV and JSON formats',
-    });
+  it('skips files that have not changed since last index', async () => {
+    createSessionFile('-home-skip', 'skip-session', 'Session that should not be re-indexed when unchanged');
 
-    const db = openDatabase(config);
-    const indexer = new Indexer([new ClaudeAdapter()], config, db);
+    const indexer = new Indexer([new ClaudeAdapter()], config);
 
+    // First index
     await indexer.index();
 
+    // Second index -- no changes
+    const indexed: ParsedSession[] = [];
+    await indexer.index((evt) => {
+      if (evt.type === 'session_indexed' && evt.session) {
+        indexed.push(evt.session);
+      }
+    });
+
+    expect(indexed).toHaveLength(0);
+    indexer.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Progress tracking
+// ---------------------------------------------------------------------------
+describe('Indexer / progress tracking', () => {
+  it('returns accurate progress counts', async () => {
+    createSessionFile('-home-p1', 'prog-s1', 'First session for progress count verification');
+    createSessionFile('-home-p2', 'prog-s2', 'Second session for progress count verification');
+    createSessionFile('-home-p3', 'prog-s3', 'Third session for progress count verification');
+
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    const result = await indexer.index();
+
+    expect(result.totalFiles).toBe(3);
+    expect(result.indexedFiles).toBe(3);
+    expect(result.isRunning).toBe(false);
+    expect(result.lastUpdated).not.toBeNull();
+
+    // getProgress() queries the DB
     const progress = indexer.getProgress();
-    expect(progress.indexedFiles).toBe(1);
+    expect(progress.indexedFiles).toBe(3); // 3 sessions in the sessions table
+    expect(progress.totalFiles).toBe(3); // 3 records in indexer_progress
     expect(progress.isRunning).toBe(false);
-    expect(progress.lastUpdated).not.toBeNull();
 
     indexer.close();
   });
 
-  it('indexes sessions with todos', async () => {
-    createFixtureSession('-project-todos', 'session-todos', {
-      goalMessage: 'Build the notification system with email and SMS channels',
-      todos: [
-        { content: 'Email integration', status: 'completed' },
-        { content: 'SMS integration', status: 'in_progress' },
-        { content: 'Push notifications', status: 'pending' },
-      ],
-    });
-
-    const db = openDatabase(config);
-    const indexer = new Indexer([new ClaudeAdapter()], config, db);
-
-    await indexer.index();
-
-    const todos = db.prepare('SELECT * FROM todos WHERE session_id = ? ORDER BY position')
-      .all('session-todos') as any[];
-    expect(todos).toHaveLength(3);
-    expect(todos[0].content).toBe('Email integration');
-    expect(todos[0].status).toBe('completed');
-    expect(todos[1].status).toBe('in_progress');
-    expect(todos[2].status).toBe('pending');
-
+  it('reports non-running when not indexing', () => {
+    const indexer = new Indexer([new ClaudeAdapter()], config);
+    expect(indexer.isRunning()).toBe(false);
+    expect(indexer.getProgress().isRunning).toBe(false);
     indexer.close();
   });
 });

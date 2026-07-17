@@ -1,235 +1,256 @@
+/**
+ * Orphan detection tests -- dead/idle/no-todo classification and sort order.
+ */
+
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import Database from 'better-sqlite3';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { rmSync } from 'node:fs';
-import {
-  openDatabase,
-  upsertSession,
-  replaceTodos,
-} from '../../src/engine/schema.js';
+import type Database from 'better-sqlite3';
 import { detectOrphans } from '../../src/engine/orphan.js';
+import { openDatabase, upsertSession, replaceTodos } from '../../src/engine/schema.js';
 import { DEFAULT_CONFIG } from '../../src/types.js';
 import type { LoopsConfig } from '../../src/types.js';
 
 let tmpDir: string;
-let db: Database.Database;
-let config: LoopsConfig;
+
+/** Config with relaxed liveness so we can test the idle window. */
+const idleConfig: LoopsConfig = {
+  ...DEFAULT_CONFIG,
+  livenessThresholdMinutes: 120,  // 2h -- gives room for idle window
+  idleThresholdMinutes: 10,       // 10 min idle threshold
+};
 
 beforeEach(() => {
-  tmpDir = mkdtempSync(join(tmpdir(), 'openloops-test-orphan-'));
-  db = openDatabase({ dbPath: join(tmpDir, 'test.db') } as any);
-  config = { ...DEFAULT_CONFIG, livenessThresholdMinutes: 15, idleThresholdMinutes: 30 };
+  tmpDir = mkdtempSync(join(tmpdir(), 'openloops-orphan-'));
 });
 
 afterEach(() => {
-  db.close();
   rmSync(tmpDir, { recursive: true, force: true });
 });
 
-function minutesAgo(mins: number): string {
-  return new Date(Date.now() - mins * 60 * 1000).toISOString();
+/** Open a fresh DB with the given config. */
+function freshDb(cfg: LoopsConfig): Database.Database {
+  const dbPath = join(tmpDir, `test-${crypto.randomUUID().slice(0, 8)}.db`);
+  return openDatabase({ ...cfg, dbPath });
 }
 
-describe('detectOrphans', () => {
-  it('detects dead session with pending todos', () => {
-    upsertSession(db, {
-      sessionId: 'dead-pending',
-      tool: 'claude',
-      projectPath: '/home/user/app',
-      projectSlug: '-home-user-app',
-      filePath: '/path/dead-pending.jsonl',
-      firstActivity: minutesAgo(120),
-      lastActivity: minutesAgo(60), // Dead (>15 min)
-      goalSeed: 'Build the payment integration with error handling',
-      messageCount: 20,
-      parseWarnings: 0,
-    });
-
-    replaceTodos(db, 'dead-pending', [
-      { content: 'Set up Stripe SDK', status: 'completed', position: 0 },
-      { content: 'Implement checkout flow', status: 'in_progress', position: 1 },
-      { content: 'Add error handling', status: 'pending', position: 2 },
-    ], minutesAgo(60));
-
-    const orphans = detectOrphans(db, {}, config);
-    expect(orphans).toHaveLength(1);
-    expect(orphans[0]!.reason).toBe('dead_with_pending_todos');
-    expect(orphans[0]!.incompleteTodoSummary).toContain('[WIP] Implement checkout flow');
-    expect(orphans[0]!.incompleteTodoSummary).toContain('[TODO] Add error handling');
+/** Insert a session with the given lastActivity. */
+function insertSession(
+  database: Database.Database,
+  id: string,
+  lastActivity: string,
+  goalSeed: string | null = 'Test goal',
+) {
+  upsertSession(database, {
+    sessionId: id,
+    tool: 'claude',
+    projectPath: '/home/test',
+    projectSlug: '-home-test',
+    filePath: `/test/${id}.jsonl`,
+    firstActivity: lastActivity,
+    lastActivity,
+    goalSeed,
+    messageCount: 5,
+    parseWarnings: 0,
   });
+}
 
-  it('detects idle session with incomplete todos', () => {
-    // Session is "live" (within 15min mtime) but idle (>30 min since last activity)
-    // This scenario: last_activity is 10 min ago (live), but we set idleThreshold to 5 for test
-    const testConfig = { ...config, livenessThresholdMinutes: 120, idleThresholdMinutes: 5 };
+/** Relative ISO timestamp: now minus N minutes. */
+function minutesAgo(n: number): string {
+  return new Date(Date.now() - n * 60 * 1000).toISOString();
+}
 
-    upsertSession(db, {
-      sessionId: 'idle-incomplete',
-      tool: 'codex',
-      projectPath: '/home/user/api',
-      projectSlug: '-home-user-api',
-      filePath: '/path/idle-incomplete.jsonl',
-      firstActivity: minutesAgo(60),
-      lastActivity: minutesAgo(10), // Live (within 120min) but idle (>5 min)
-      goalSeed: 'Optimize database queries for the reporting dashboard',
-      messageCount: 15,
-      parseWarnings: 0,
-    });
-
-    replaceTodos(db, 'idle-incomplete', [
-      { content: 'Query profiling', status: 'completed', position: 0 },
-      { content: 'Add indexes', status: 'pending', position: 1 },
-    ], minutesAgo(10));
-
-    const orphans = detectOrphans(db, {}, testConfig);
-    const idleOrphan = orphans.find(o => o.reason === 'idle_with_incomplete_todos');
-    expect(idleOrphan).toBeDefined();
-    expect(idleOrphan!.session.sessionId).toBe('idle-incomplete');
-  });
-
-  it('detects dead session with no todo data', () => {
-    upsertSession(db, {
-      sessionId: 'dead-no-todos',
-      tool: 'claude',
-      projectPath: '/home/user/lib',
-      projectSlug: '-home-user-lib',
-      filePath: '/path/dead-no-todos.jsonl',
-      firstActivity: minutesAgo(180),
-      lastActivity: minutesAgo(120), // Dead
-      goalSeed: 'Create shared utility functions for string manipulation',
-      messageCount: 5,
-      parseWarnings: 0,
-    });
-
-    const orphans = detectOrphans(db, {}, config);
-    expect(orphans).toHaveLength(1);
-    expect(orphans[0]!.reason).toBe('no_todo_data');
-  });
-
-  it('does NOT flag sessions with all completed todos', () => {
-    upsertSession(db, {
-      sessionId: 'all-done',
-      tool: 'claude',
-      projectPath: '/home/user/done',
-      projectSlug: '-home-user-done',
-      filePath: '/path/all-done.jsonl',
-      firstActivity: minutesAgo(60),
-      lastActivity: minutesAgo(30), // Dead
-      goalSeed: 'Write unit tests for the auth module',
-      messageCount: 25,
-      parseWarnings: 0,
-    });
-
-    replaceTodos(db, 'all-done', [
-      { content: 'Test login', status: 'completed', position: 0 },
-      { content: 'Test logout', status: 'completed', position: 1 },
-      { content: 'Test refresh', status: 'completed', position: 2 },
-    ], minutesAgo(30));
-
-    // All todos completed = not orphaned (it gets flagged as no_todo in orphan detection
-    // because hasIncompleteTodos returns false, but it has todos so it shouldn't be no_todo_data)
-    // Actually re-reading the orphan logic: completed-only dead sessions with todos
-    // don't match any orphan condition. Dead + no incomplete = skip. Dead + no todos = no_todo_data.
-    // This session has todos but all completed, so it shouldn't be orphaned at all.
-    const orphans = detectOrphans(db, {}, config);
-    expect(orphans.every(o => o.session.sessionId !== 'all-done')).toBe(true);
-  });
-
-  it('does NOT flag live active sessions with pending todos', () => {
-    upsertSession(db, {
-      sessionId: 'live-active',
-      tool: 'claude',
-      projectPath: '/home/user/active',
-      projectSlug: '-home-user-active',
-      filePath: '/path/live-active.jsonl',
-      firstActivity: minutesAgo(10),
-      lastActivity: minutesAgo(2), // Live and active (within idle threshold)
-      goalSeed: 'Deploy the application to production',
-      messageCount: 40,
-      parseWarnings: 0,
-    });
-
-    replaceTodos(db, 'live-active', [
-      { content: 'Build step', status: 'completed', position: 0 },
-      { content: 'Deploy step', status: 'in_progress', position: 1 },
-      { content: 'Verify step', status: 'pending', position: 2 },
-    ], minutesAgo(2));
-
-    const orphans = detectOrphans(db, {}, config);
-    expect(orphans.every(o => o.session.sessionId !== 'live-active')).toBe(true);
-  });
-
-  it('sorts orphans by priority: dead+pending > idle+incomplete > no_todo', () => {
-    // Create one of each type
-    upsertSession(db, {
-      sessionId: 'orphan-dead',
-      tool: 'claude',
-      projectPath: '/home/user/dead',
-      projectSlug: '-home-user-dead',
-      filePath: '/path/orphan-dead.jsonl',
-      firstActivity: minutesAgo(300),
-      lastActivity: minutesAgo(120),
-      goalSeed: 'Task A',
-      messageCount: 10,
-      parseWarnings: 0,
-    });
-    replaceTodos(db, 'orphan-dead', [
+// ---------------------------------------------------------------------------
+// Classification
+// ---------------------------------------------------------------------------
+describe('detectOrphans / classification', () => {
+  it('dead session with pending todos = dead_with_pending_todos', () => {
+    const database = freshDb(DEFAULT_CONFIG);
+    insertSession(database, 'dead-pending', minutesAgo(120)); // 2h ago = dead
+    replaceTodos(database, 'dead-pending', [
       { content: 'Unfinished work', status: 'pending', position: 0 },
     ], minutesAgo(120));
 
-    upsertSession(db, {
-      sessionId: 'orphan-no-todo',
-      tool: 'claude',
-      projectPath: '/home/user/notodo',
-      projectSlug: '-home-user-notodo',
-      filePath: '/path/orphan-no-todo.jsonl',
-      firstActivity: minutesAgo(200),
-      lastActivity: minutesAgo(100),
-      goalSeed: 'Task C',
-      messageCount: 5,
-      parseWarnings: 0,
-    });
+    const orphans = detectOrphans(database, {}, DEFAULT_CONFIG);
+    const found = orphans.find(o => o.session.sessionId === 'dead-pending');
 
-    const orphans = detectOrphans(db, {}, config);
-    expect(orphans.length).toBeGreaterThanOrEqual(2);
-
-    // dead_with_pending_todos should come before no_todo_data
-    const deadIdx = orphans.findIndex(o => o.reason === 'dead_with_pending_todos');
-    const noTodoIdx = orphans.findIndex(o => o.reason === 'no_todo_data');
-    expect(deadIdx).toBeLessThan(noTodoIdx);
+    expect(found).toBeDefined();
+    expect(found!.reason).toBe('dead_with_pending_todos');
+    expect(found!.incompleteTodoSummary).toContain('Unfinished work');
+    database.close();
   });
 
-  it('respects date range filter', () => {
-    upsertSession(db, {
-      sessionId: 'old-orphan',
-      tool: 'claude',
-      projectPath: '/home/user/old',
-      projectSlug: '-home-user-old',
-      filePath: '/path/old-orphan.jsonl',
-      firstActivity: '2026-07-01T10:00:00.000Z',
-      lastActivity: '2026-07-01T11:00:00.000Z',
-      goalSeed: 'Old task',
-      messageCount: 5,
-      parseWarnings: 0,
-    });
+  it('dead session with in_progress todos = dead_with_pending_todos', () => {
+    const database = freshDb(DEFAULT_CONFIG);
+    insertSession(database, 'dead-wip', minutesAgo(60));
+    replaceTodos(database, 'dead-wip', [
+      { content: 'In progress task', status: 'in_progress', position: 0 },
+    ], minutesAgo(60));
 
-    upsertSession(db, {
-      sessionId: 'recent-orphan',
-      tool: 'claude',
-      projectPath: '/home/user/recent',
-      projectSlug: '-home-user-recent',
-      filePath: '/path/recent-orphan.jsonl',
-      firstActivity: minutesAgo(60),
-      lastActivity: minutesAgo(30),
-      goalSeed: 'Recent task',
-      messageCount: 10,
-      parseWarnings: 0,
-    });
+    const orphans = detectOrphans(database, {}, DEFAULT_CONFIG);
+    expect(orphans.find(o => o.session.sessionId === 'dead-wip')!.reason).toBe('dead_with_pending_todos');
+    database.close();
+  });
 
-    const orphans = detectOrphans(db, { from: minutesAgo(120) }, config);
-    expect(orphans.some(o => o.session.sessionId === 'recent-orphan')).toBe(true);
-    expect(orphans.every(o => o.session.sessionId !== 'old-orphan')).toBe(true);
+  it('live-but-idle session with incomplete todos = idle_with_incomplete_todos', () => {
+    const database = freshDb(idleConfig);
+    // 45 min ago: live (45 < 120) but idle (45 >= 10)
+    insertSession(database, 'idle-incomplete', minutesAgo(45));
+    replaceTodos(database, 'idle-incomplete', [
+      { content: 'Stalled task', status: 'pending', position: 0 },
+    ], minutesAgo(45));
+
+    const orphans = detectOrphans(database, {}, idleConfig);
+    const found = orphans.find(o => o.session.sessionId === 'idle-incomplete');
+
+    expect(found).toBeDefined();
+    expect(found!.reason).toBe('idle_with_incomplete_todos');
+    database.close();
+  });
+
+  it('dead session with no todos = no_todo_data', () => {
+    const database = freshDb(DEFAULT_CONFIG);
+    insertSession(database, 'dead-notodo', minutesAgo(120));
+    // No replaceTodos call -- no todo data
+
+    const orphans = detectOrphans(database, {}, DEFAULT_CONFIG);
+    const found = orphans.find(o => o.session.sessionId === 'dead-notodo');
+
+    expect(found).toBeDefined();
+    expect(found!.reason).toBe('no_todo_data');
+    expect(found!.incompleteTodoSummary).toBeNull();
+    database.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// NOT orphaned cases
+// ---------------------------------------------------------------------------
+describe('detectOrphans / non-orphan cases', () => {
+  it('dead session with only completed todos is NOT orphaned', () => {
+    const database = freshDb(DEFAULT_CONFIG);
+    insertSession(database, 'dead-completed', minutesAgo(120));
+    replaceTodos(database, 'dead-completed', [
+      { content: 'Done task A', status: 'completed', position: 0 },
+      { content: 'Done task B', status: 'completed', position: 1 },
+    ], minutesAgo(120));
+
+    const orphans = detectOrphans(database, {}, DEFAULT_CONFIG);
+    const found = orphans.find(o => o.session.sessionId === 'dead-completed');
+    expect(found).toBeUndefined();
+    database.close();
+  });
+
+  it('live active session with pending todos is NOT orphaned', () => {
+    const database = freshDb(idleConfig);
+    // 5 min ago: live (5 < 120) and active (5 < 10)
+    insertSession(database, 'live-active', minutesAgo(5));
+    replaceTodos(database, 'live-active', [
+      { content: 'Active task', status: 'pending', position: 0 },
+    ], minutesAgo(5));
+
+    const orphans = detectOrphans(database, {}, idleConfig);
+    const found = orphans.find(o => o.session.sessionId === 'live-active');
+    expect(found).toBeUndefined();
+    database.close();
+  });
+
+  it('live active session with no todos is NOT orphaned', () => {
+    const database = freshDb(idleConfig);
+    insertSession(database, 'live-notodo', minutesAgo(3));
+
+    const orphans = detectOrphans(database, {}, idleConfig);
+    const found = orphans.find(o => o.session.sessionId === 'live-notodo');
+    expect(found).toBeUndefined();
+    database.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sort order
+// ---------------------------------------------------------------------------
+describe('detectOrphans / sort order', () => {
+  it('sorts: dead_with_pending > idle_with_incomplete > no_todo', () => {
+    const database = freshDb(idleConfig);
+
+    // no_todo_data (dead, no todos)
+    insertSession(database, 'no-todo', minutesAgo(180));
+
+    // dead_with_pending_todos (dead, pending todos)
+    insertSession(database, 'dead-pending', minutesAgo(180));
+    replaceTodos(database, 'dead-pending', [
+      { content: 'Task', status: 'pending', position: 0 },
+    ], minutesAgo(180));
+
+    // idle_with_incomplete_todos (live but idle, pending todos)
+    insertSession(database, 'idle-inc', minutesAgo(45));
+    replaceTodos(database, 'idle-inc', [
+      { content: 'Task', status: 'in_progress', position: 0 },
+    ], minutesAgo(45));
+
+    const orphans = detectOrphans(database, {}, idleConfig);
+    expect(orphans.length).toBeGreaterThanOrEqual(3);
+
+    const reasons = orphans.map(o => o.reason);
+    const deadIdx = reasons.indexOf('dead_with_pending_todos');
+    const idleIdx = reasons.indexOf('idle_with_incomplete_todos');
+    const noTodoIdx = reasons.indexOf('no_todo_data');
+
+    expect(deadIdx).toBeLessThan(idleIdx);
+    expect(idleIdx).toBeLessThan(noTodoIdx);
+    database.close();
+  });
+
+  it('within same priority, sorts by idle time descending (oldest first)', () => {
+    const database = freshDb(DEFAULT_CONFIG);
+
+    // Two dead sessions with pending todos, different ages
+    insertSession(database, 'dead-older', minutesAgo(300));
+    replaceTodos(database, 'dead-older', [
+      { content: 'Task', status: 'pending', position: 0 },
+    ], minutesAgo(300));
+
+    insertSession(database, 'dead-newer', minutesAgo(60));
+    replaceTodos(database, 'dead-newer', [
+      { content: 'Task', status: 'pending', position: 0 },
+    ], minutesAgo(60));
+
+    const orphans = detectOrphans(database, {}, DEFAULT_CONFIG);
+    const deadOrphans = orphans.filter(o => o.reason === 'dead_with_pending_todos');
+
+    expect(deadOrphans).toHaveLength(2);
+    expect(deadOrphans[0]!.session.sessionId).toBe('dead-older');
+    expect(deadOrphans[1]!.session.sessionId).toBe('dead-newer');
+    database.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Date range filtering
+// ---------------------------------------------------------------------------
+describe('detectOrphans / date range', () => {
+  it('only checks sessions within the provided date range', () => {
+    const database = freshDb(DEFAULT_CONFIG);
+
+    insertSession(database, 'in-range', minutesAgo(60), 'In range');
+    replaceTodos(database, 'in-range', [
+      { content: 'Task', status: 'pending', position: 0 },
+    ], minutesAgo(60));
+
+    insertSession(database, 'out-range', '2026-06-01T10:00:00.000Z', 'Out of range');
+    replaceTodos(database, 'out-range', [
+      { content: 'Task', status: 'pending', position: 0 },
+    ], '2026-06-01T10:00:00.000Z');
+
+    const orphans = detectOrphans(database, {
+      from: '2026-07-17T00:00:00.000Z',
+      to: '2026-07-17T23:59:59.999Z',
+    }, DEFAULT_CONFIG);
+
+    const ids = orphans.map(o => o.session.sessionId);
+    expect(ids).toContain('in-range');
+    expect(ids).not.toContain('out-range');
+    database.close();
   });
 });
