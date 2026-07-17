@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';">
+    <title>OpenLoops</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="app-container">
+        <div class="drag-handle"></div>
+
+        <!-- Title Bar -->
+        <div class="title-bar">
+            <svg class="app-icon" viewBox="0 0 24 24" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <path d="M12 6v6l4 2"/>
+            </svg>
+            <span class="app-name">OpenLoops</span>
+            <span class="app-tagline">Mission control for agentic coding</span>
+            <div class="spacer"></div>
+            <div class="title-bar-controls">
+                <div class="title-bar-actions">
+                    <button class="title-bar-action" id="about-btn" title="About">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                    </button>
+                </div>
+                <div class="title-bar-window-controls">
+                    <button class="window-ctrl-btn" id="minimize-btn" title="Minimize">&#x2500;</button>
+                    <button class="window-ctrl-btn" id="maximize-btn" title="Maximize">&#x25A1;</button>
+                    <button class="window-ctrl-btn window-close-btn" id="close-btn" title="Close">&#x2715;</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Content -->
+        <div class="app-body">
+            <div class="main-content" id="mainContent">
+
+                <!-- Date Slider -->
+                <div class="date-slider-section">
+                    <div class="preset-group">
+                        <button class="preset-btn active" data-preset="today">Today</button>
+                        <button class="preset-btn" data-preset="week">Week</button>
+                        <button class="preset-btn" data-preset="month">Month</button>
+                        <button class="preset-btn" data-preset="all">All</button>
+                    </div>
+                    <div class="slider-container">
+                        <span class="slider-label">Range</span>
+                        <input type="range" class="date-range-slider" id="dateSlider" min="0" max="365" value="0" step="1">
+                        <span class="slider-date-display" id="sliderDateDisplay">Today</span>
+                    </div>
+                    <div class="indexer-progress" id="indexerProgress">
+                        <span>Indexing...</span>
+                    </div>
+                </div>
+
+                <!-- Stats Row -->
+                <div class="stats-row" id="statsRow">
+                    <div class="stat-card">
+                        <div class="stat-value" id="statSessions">-</div>
+                        <div class="stat-label">Sessions</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value" id="statLive">-</div>
+                        <div class="stat-label">Live</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value warning" id="statOrphans">-</div>
+                        <div class="stat-label">Open Loops</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value" id="statTools">-</div>
+                        <div class="stat-label">Tools</div>
+                    </div>
+                </div>
+
+                <!-- Live Sessions -->
+                <div id="liveSectionWrapper">
+                    <div class="section-header">
+                        <span class="section-title">Live Sessions</span>
+                        <span class="section-badge live" id="liveCount">0</span>
+                        <button class="toggle-automated" id="toggleAutomated" style="display:none">
+                            +<span class="count" id="automatedCount">0</span> automated
+                        </button>
+                    </div>
+                    <div class="card-list" id="liveSessionsList"></div>
+                </div>
+
+                <!-- Orphaned Loops -->
+                <div id="orphanSectionWrapper">
+                    <div class="section-header">
+                        <span class="section-title">Orphaned Loops</span>
+                        <span class="section-badge orphan" id="orphanCount">0</span>
+                    </div>
+
+                    <div class="orphan-group" id="deadPendingGroup" style="display:none">
+                        <div class="orphan-group-header">
+                            <span class="orphan-group-icon dead"></span>
+                            Dead with pending todos
+                            <span class="section-count" id="deadPendingCount"></span>
+                        </div>
+                        <div class="card-list" id="deadPendingList"></div>
+                    </div>
+
+                    <div class="orphan-group" id="idleIncompleteGroup" style="display:none">
+                        <div class="orphan-group-header">
+                            <span class="orphan-group-icon idle"></span>
+                            Idle with incomplete todos
+                            <span class="section-count" id="idleIncompleteCount"></span>
+                        </div>
+                        <div class="card-list" id="idleIncompleteList"></div>
+                    </div>
+
+                    <div class="orphan-group" id="noDataGroup" style="display:none">
+                        <div class="orphan-group-header">
+                            <span class="orphan-group-icon no-data"></span>
+                            No todo data
+                            <span class="section-count" id="noDataCount"></span>
+                        </div>
+                        <div class="card-list" id="noDataList"></div>
+                    </div>
+
+                    <div class="empty-state" id="orphanEmpty" style="display:none">
+                        <div class="empty-state-icon">&#x2714;</div>
+                        <div class="empty-state-text">No orphaned loops</div>
+                        <div class="empty-state-hint">All sessions resolved or still active</div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- Status Bar -->
+        <div class="status-bar">
+            <div class="status-left">
+                <div class="status-indicator" id="statusIndicator"></div>
+                <span id="statusText">Initializing</span>
+                <span style="color: var(--text-dim);">|</span>
+                <span id="statusItems">0 sessions</span>
+            </div>
+            <div class="status-right">
+                <span class="app-version">v0.2.0</span>
+            </div>
+        </div>
+
+        <!-- About Modal -->
+        <div class="about-overlay" id="aboutOverlay">
+            <div class="about-modal">
+                <button class="about-close-btn" id="aboutCloseBtn">&#x2715;</button>
+                <svg class="about-app-icon" viewBox="0 0 24 24" fill="none" stroke="#14b8a6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width:64px;height:64px;margin:0 auto 16px;display:block;">
+                    <circle cx="12" cy="12" r="10"/>
+                    <path d="M12 6v6l4 2"/>
+                </svg>
+                <h2 class="about-app-name">OpenLoops</h2>
+                <div class="about-version">v0.2.0</div>
+                <div class="about-desc">Mission control for agentic coding. Local, read-only observer for CLI-agent sessions.</div>
+                <div class="about-license">MIT License | Jason Paul Michaels</div>
+                <a class="about-github-badge" id="aboutGithubLink" href="#">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                    GitHub
+                </a>
+                <div class="about-email">jason@jasonpaulmichaels.co</div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

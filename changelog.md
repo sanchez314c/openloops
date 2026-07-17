@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.0 (2026-07-17)
+
+### Added (Phase 2 -- Electron Board UI)
+- Electron desktop app with Neo-Noir Glass Monitor design system
+- Board window: live sessions with goal seeds, todo progress, orphan list by reason
+- Universal date slider: presets (today/week/month/all) + draggable range, wired to engine query API
+- Loop lifecycle actions: mark urgent / park / snooze(duration) / dismiss / resolve
+- Loop state table (schema v3 migration, additive from v2) persists triage decisions in app's SQLite
+- Resumption brief panel: goal seed, incomplete/completed todos, resume commands, copy-to-clipboard
+- Resume commands per tool: `claude --resume`, `codex resume`, opencode TUI guidance
+- Automated session classifier v0: 8 heuristic patterns (heartbeat, cron, forge pipeline, etc.)
+- Automated sessions hidden by default with "+N automated" toggle
+- System tray icon with open-loop count tooltip, click toggles window
+- Frameless transparent window with body::before rounded shadow (Linux-correct pattern)
+- Title bar: app icon, name (teal), tagline, about modal, window controls (min/max/close via IPC)
+- Status bar: indexer status + session count left, version right
+- Background indexer with 60s periodic refresh, progress events forwarded to renderer
+- Typed IPC channels (16 channels, contextBridge, contextIsolation: true)
+- About modal with app info, GitHub link, license
+- Stats row: sessions, live, open loops, tools
+- Single-instance lock prevents duplicate windows
+- User-editable classifier config at ~/.config/openloops/classifier.json
+
+### Changed
+- better-sqlite3 upgraded to 12.11.1 (Electron 35 ABI compatibility)
+- Schema version bumped from 2 to 3 (additive migration preserves existing data)
+- package.json: version 0.2.0, added electron, @electron/rebuild devDependencies
+- Build scripts: `build:ui` copies renderer assets, `start` launches Electron
+
+### Tests
+- 81 new tests (237 total, all passing)
+- loop-state.test.ts: 23 tests (CRUD, all 6 states, snooze, bulk, migration)
+- classifier.test.ts: 39 tests (all patterns, splitting, custom config, loading)
+- brief.test.ts: 19 tests (structure, per-tool commands, format, edge cases)
+
 ## 0.1.1 (2026-07-17)
 
 ### Fixed (Audit Round -- 21 findings from GLM 5.2 + GPT 5.5 blind audits)

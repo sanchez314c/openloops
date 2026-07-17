@@ -54,7 +54,7 @@ describe('openDatabase', () => {
       .get() as { value: string } | undefined;
 
     expect(row).toBeDefined();
-    expect(row!.value).toBe('2');
+    expect(row!.value).toBe('3');
   });
 
   it('is idempotent (calling twice does not error)', () => {
@@ -351,11 +351,11 @@ describe('composite PK (tool, session_id) — Finding #10', () => {
     expect(codexTodosAfter).toHaveLength(2);
   });
 
-  it('schema version is 2 after migration', () => {
+  it('schema version is 3 after migration', () => {
     const row = db
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string } | undefined;
     expect(row).toBeDefined();
-    expect(row!.value).toBe('2');
+    expect(row!.value).toBe('3');
   });
 });

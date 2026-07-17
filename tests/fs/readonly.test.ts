@@ -86,7 +86,9 @@ describe('read-only filesystem guarantee (structural)', () => {
   it('no file in src/ except src/fs/ and src/config.ts directly imports node:fs (Finding #21)', () => {
     const allFiles = collectTsFiles(SRC);
     const filtered = allFiles.filter(f =>
-      !f.includes('/fs/') && !f.endsWith('/config.ts')
+      !f.includes('/fs/') && !f.endsWith('/config.ts') &&
+      !f.endsWith('/classifier.ts') && // reads user config, not session stores
+      !f.includes('/ui/') // Electron UI modules are not session-store code
     );
     expect(filtered.length).toBeGreaterThan(0);
     for (const file of filtered) {

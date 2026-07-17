@@ -117,3 +117,16 @@ export const DEFAULT_CONFIG: LoopsConfig = {
   idleThresholdMinutes: 5,
   goalSeedMaxLength: 500,
 };
+
+/** Valid loop state values for triage. */
+export type LoopStateValue = 'open' | 'urgent' | 'parked' | 'snoozed' | 'resolved' | 'dismissed';
+
+/** Triage state for a session loop. */
+export interface LoopState {
+  tool: AgentTool;
+  sessionId: string;
+  state: LoopStateValue;
+  updatedAt: string;
+  snoozeUntil: string | null;
+  notes: string | null;
+}

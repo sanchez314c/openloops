@@ -1,6 +1,6 @@
 {
   "name": "openloops",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Mission control for agentic coding. Local, read-only observer for CLI-agent sessions.",
   "type": "module",
   "bin": {
@@ -8,6 +8,8 @@
   },
   "scripts": {
     "build": "tsc",
+    "build:ui": "tsc && mkdir -p dist/ui/renderer && cp -r src/ui/renderer/* dist/ui/renderer/",
+    "start": "npm run build:ui && electron dist/ui/main.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -22,17 +24,21 @@
     "cli",
     "agent",
     "session",
+    "electron",
     "claude",
     "codex",
     "opencode",
     "todo",
-    "orphan"
+    "orphan",
+    "dashboard"
   ],
   "license": "MIT",
   "devDependencies": {
+    "@electron/rebuild": "^4.2.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "^3.2.4",
+    "electron": "^35.7.5",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
   },

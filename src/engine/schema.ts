@@ -9,9 +9,9 @@
 
 import Database from 'better-sqlite3';
 import { getDbPath } from '../config.js';
-import type { LoopsConfig } from '../types.js';
+import type { LoopsConfig, LoopState, AgentTool } from '../types.js';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const CREATE_TABLES = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -63,6 +63,18 @@ const CREATE_TABLES = `
     CONSTRAINT valid_tool CHECK (tool IN ('claude', 'codex', 'opencode'))
   );
 
+  CREATE TABLE IF NOT EXISTS loop_states (
+    tool TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    updated_at TEXT NOT NULL,
+    snooze_until TEXT,
+    notes TEXT,
+    PRIMARY KEY (tool, session_id),
+    FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
+    CONSTRAINT valid_state CHECK (state IN ('open', 'urgent', 'parked', 'snoozed', 'resolved', 'dismissed'))
+  );
+
   CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -96,8 +108,26 @@ export function openDatabase(config?: LoopsConfig): Database.Database {
     const currentVersion = versionRow ? Number(versionRow.value) : 0;
 
     if (currentVersion < SCHEMA_VERSION) {
-      db.exec('DROP TABLE IF EXISTS todos; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS indexer_progress;');
-      db.exec(CREATE_TABLES);
+      if (currentVersion >= 2) {
+        // Additive migration from v2 to v3: preserve existing data, add new table
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS loop_states (
+            tool TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'open',
+            updated_at TEXT NOT NULL,
+            snooze_until TEXT,
+            notes TEXT,
+            PRIMARY KEY (tool, session_id),
+            FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
+            CONSTRAINT valid_state CHECK (state IN ('open', 'urgent', 'parked', 'snoozed', 'resolved', 'dismissed'))
+          );
+        `);
+      } else {
+        // Destructive migration from v0/v1: drop and recreate everything
+        db.exec('DROP TABLE IF EXISTS loop_states; DROP TABLE IF EXISTS todos; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS indexer_progress;');
+        db.exec(CREATE_TABLES);
+      }
       db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
     }
   }
@@ -201,4 +231,107 @@ export function getIndexerProgress(
   ).get(filePath) as { file_size: number; byte_offset: number; last_mtime: string } | undefined;
   if (!row) return null;
   return { fileSize: row.file_size, byteOffset: row.byte_offset, lastMtime: row.last_mtime };
+}
+
+// ---------------------------------------------------------------------------
+// Loop state CRUD
+// ---------------------------------------------------------------------------
+
+interface LoopStateRow {
+  tool: string;
+  session_id: string;
+  state: string;
+  updated_at: string;
+  snooze_until: string | null;
+  notes: string | null;
+}
+
+function rowToLoopState(row: LoopStateRow): LoopState {
+  return {
+    tool: row.tool as AgentTool,
+    sessionId: row.session_id,
+    state: row.state as LoopState['state'],
+    updatedAt: row.updated_at,
+    snoozeUntil: row.snooze_until,
+    notes: row.notes,
+  };
+}
+
+/** Get the triage state for a single session. Returns null if no state set. */
+export function getLoopState(
+  db: Database.Database,
+  tool: string,
+  sessionId: string,
+): LoopState | null {
+  const row = db.prepare(
+    'SELECT tool, session_id, state, updated_at, snooze_until, notes FROM loop_states WHERE tool = ? AND session_id = ?'
+  ).get(tool, sessionId) as LoopStateRow | undefined;
+  if (!row) return null;
+  return rowToLoopState(row);
+}
+
+/** Set (upsert) the triage state for a session. */
+export function setLoopState(
+  db: Database.Database,
+  tool: string,
+  sessionId: string,
+  state: string,
+  snoozeUntil?: string,
+  notes?: string,
+): void {
+  db.prepare(`
+    INSERT INTO loop_states (tool, session_id, state, updated_at, snooze_until, notes)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tool, session_id) DO UPDATE SET
+      state = excluded.state,
+      updated_at = excluded.updated_at,
+      snooze_until = excluded.snooze_until,
+      notes = excluded.notes
+  `).run(tool, sessionId, state, new Date().toISOString(), snoozeUntil ?? null, notes ?? null);
+}
+
+/** Get all loop states, optionally filtered by state values. */
+export function getLoopStates(
+  db: Database.Database,
+  states?: string[],
+): LoopState[] {
+  if (states && states.length > 0) {
+    const placeholders = states.map(() => '?').join(',');
+    const rows = db.prepare(
+      `SELECT tool, session_id, state, updated_at, snooze_until, notes FROM loop_states WHERE state IN (${placeholders}) ORDER BY updated_at DESC`
+    ).all(...states) as LoopStateRow[];
+    return rows.map(rowToLoopState);
+  }
+  const rows = db.prepare(
+    'SELECT tool, session_id, state, updated_at, snooze_until, notes FROM loop_states ORDER BY updated_at DESC'
+  ).all() as LoopStateRow[];
+  return rows.map(rowToLoopState);
+}
+
+/** Get loop states for multiple sessions in bulk. Returns Map keyed by "tool:sessionId". */
+export function getLoopStatesBulk(
+  db: Database.Database,
+  keys: Array<{ tool: string; sessionId: string }>,
+): Map<string, LoopState> {
+  const result = new Map<string, LoopState>();
+  if (keys.length === 0) return result;
+
+  // Batch by 500 to avoid SQLite variable limits
+  const batchSize = 500;
+  for (let i = 0; i < keys.length; i += batchSize) {
+    const batch = keys.slice(i, i + batchSize);
+    // Build OR-pairs for composite key lookup
+    const conditions = batch.map(() => '(tool = ? AND session_id = ?)').join(' OR ');
+    const params: string[] = [];
+    for (const key of batch) {
+      params.push(key.tool, key.sessionId);
+    }
+    const rows = db.prepare(
+      `SELECT tool, session_id, state, updated_at, snooze_until, notes FROM loop_states WHERE ${conditions}`
+    ).all(...params) as LoopStateRow[];
+    for (const row of rows) {
+      result.set(`${row.tool}:${row.session_id}`, rowToLoopState(row));
+    }
+  }
+  return result;
 }

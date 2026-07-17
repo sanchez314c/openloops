@@ -5,7 +5,7 @@
 
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import type { LoopsConfig } from './types.js';
 import { DEFAULT_CONFIG } from './types.js';
 
@@ -36,4 +36,21 @@ export function getStorePaths(config?: LoopsConfig) {
 /** Merge partial config with defaults. */
 export function resolveConfig(partial?: Partial<LoopsConfig>): LoopsConfig {
   return { ...DEFAULT_CONFIG, ...partial };
+}
+
+/** Get XDG config directory. */
+export function getConfigDir(): string {
+  const xdgConfig = process.env['XDG_CONFIG_HOME'] || join(homedir(), '.config');
+  return join(xdgConfig, 'openloops');
+}
+
+/** Read a JSON config file from the XDG config directory. Returns null if missing or invalid. */
+export function readConfigFile<T>(filename: string): T | null {
+  const configPath = join(getConfigDir(), filename);
+  try {
+    const raw = readFileSync(configPath, 'utf-8');
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
 }
