@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.1 (2026-07-17)
+
+### Fixed (Phase 2 Fix Round -- 12 merged findings from GLM 5.2 + GPT 5.5 blind audits)
+
+**Security:**
+- Shell injection in resumption briefs: all sessionId/projectPath interpolations POSIX single-quoted via shSingle(); paths with spaces now produce working commands (GLM#3/GPT#1)
+- HTML/attribute injection: added escapeAttr() for all attribute interpolations of untrusted data; escapeHtml() applied to projectPath in session card (GLM#1,#2/GPT#3)
+- IPC hardening: runtime validation (assertTool/assertState/assertSessionId) on all handlers; event.senderFrame origin verification; contradictory write rejection (snoozed without snoozeUntil); key deduplication and cap on bulk ops (GLM#7,#8/GPT#2,#4)
+- Navigation controls: will-navigate blocks non-file:// navigation; setWindowOpenHandler denies all popups; sandbox: false retained (preload ESM limitation) with defense-in-depth compensation (GLM#8/GPT#2)
+- Classifier regex safety: compile-once pattern compilation; try/catch per pattern (skip invalid with diagnostic); goalSeed length capped at 500 before matching; nested-quantifier patterns rejected (GLM#5/GPT#7)
+
+**Correctness:**
+- Classifier config wired into CLASSIFIER_SPLIT IPC path; loadClassifierConfig() cached at startup (GLM#4/GPT#6)
+- Snooze expiry: expired snooze_until normalizes to open in getLoopState/getLoopStatesBulk read path; active snooze and parked hidden from actionable orphan list (GLM#6/GPT#5)
+- isActionableOrphan predicate shared by card list, stats row, section badge, status bar, and tray count; resolves "3 Open Loops beside an empty list" (GPT#10)
+- Schema version guard: refuses version > SCHEMA_VERSION with clear error; requires positive safe integer; migration DDL + meta bump wrapped in transaction (GPT#8)
+- Default classifier patterns anchored/tightened: "Implement the automated run button" and "Document nightly build failures" now correctly classify as MANUAL (GPT#9)
+- Composite key parsing eliminated: data-tool + data-session-id attributes read back directly instead of split(':') (GLM#9)
+
+**Performance/lifecycle:**
+- getSession(db, tool, sessionId) single-row API replaces O(DB) querySessions scan in BRIEF_GENERATE (GLM#10)
+- Explicit tray.destroy() on will-quit (GLM#10)
+- Tray Show/Hide label refreshed from window show/hide events (GPT#11)
+
+### Tests
+- 105 new tests (342 total, all passing)
+- p2-security.test.ts: shell injection, regex safety, schema guard, snooze expiry, classifier wiring, bulk edge cases
+- p2-renderer.test.ts: escapeAttr, isActionableOrphan predicate, hostile string rendering, source verification (navigation controls, sandbox, tray lifecycle)
+
 ## 0.2.0 (2026-07-17)
 
 ### Added (Phase 2 -- Electron Board UI)

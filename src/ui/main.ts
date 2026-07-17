@@ -12,17 +12,61 @@ import type Database from 'better-sqlite3';
 import type { LoopsConfig, DateRangeQuery, AgentTool, LoopStateValue } from '../types.js';
 import { resolveConfig } from '../config.js';
 import { Indexer, type IndexerCallback } from '../engine/indexer.js';
-import { querySessions, getSessionCount, getSessionCountByTool } from '../engine/query.js';
+import { querySessions, getSession, getSessionCount, getSessionCountByTool } from '../engine/query.js';
 import { detectOrphans } from '../engine/orphan.js';
 import { getAllAdapters } from '../adapters/index.js';
 import { getLoopState, setLoopState, getLoopStatesBulk } from '../engine/loop-state.js';
 import { generateBrief } from '../engine/brief.js';
-import { classifySessions } from '../engine/classifier.js';
+import { classifySessions, loadClassifierConfig } from '../engine/classifier.js';
+import type { ClassifierConfig } from '../engine/classifier.js';
 import { IPC_CHANNELS } from './ipc-channels.js';
 
 // ESM __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// ---------------------------------------------------------------------------
+// IPC input validation helpers
+// ---------------------------------------------------------------------------
+const VALID_TOOLS = new Set<string>(['claude', 'codex', 'opencode']);
+const VALID_STATES = new Set<string>(['open', 'urgent', 'parked', 'snoozed', 'resolved', 'dismissed']);
+
+function assertTool(v: unknown): asserts v is AgentTool {
+  if (typeof v !== 'string' || !VALID_TOOLS.has(v)) {
+    throw new Error(`Invalid tool: ${String(v).slice(0, 50)}`);
+  }
+}
+
+function assertState(v: unknown): asserts v is LoopStateValue {
+  if (typeof v !== 'string' || !VALID_STATES.has(v)) {
+    throw new Error(`Invalid state: ${String(v).slice(0, 50)}`);
+  }
+}
+
+function assertSessionId(v: unknown): asserts v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 256) {
+    throw new Error('Invalid session ID');
+  }
+}
+
+function assertDateRange(v: unknown): asserts v is DateRangeQuery {
+  if (v != null && typeof v !== 'object') {
+    throw new Error('Invalid date range');
+  }
+}
+
+/** Allowed app origin for sender verification. */
+function getAppOrigin(): string {
+  return 'file://';
+}
+
+/** Verify IPC sender is the app's own renderer. */
+function verifySender(event: Electron.IpcMainInvokeEvent): void {
+  const senderUrl = event.senderFrame?.url ?? '';
+  if (!senderUrl.startsWith(getAppOrigin())) {
+    throw new Error('IPC request from unauthorized origin');
+  }
+}
 
 // Must be called before any getPath call
 app.setName('OpenLoops');
@@ -43,6 +87,7 @@ let config: LoopsConfig;
 let reindexInterval: ReturnType<typeof setInterval> | null = null;
 let openLoopCount = 0;
 let isQuitting = false;
+let classifierConfig: ClassifierConfig;
 
 // ------------------------------------------------------------------
 // Single instance lock
@@ -159,6 +204,11 @@ function createWindow(): void {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      // sandbox: false required — preload imports user ESM module (./ipc-channels.js)
+      // which needs Node module resolution unavailable in sandboxed preloads.
+      // The preload API surface is sandbox-safe (only contextBridge/ipcRenderer);
+      // the limitation is Electron's ESM-in-sandbox support.
+      // Defense-in-depth: will-navigate + setWindowOpenHandler + sender verification compensate.
       sandbox: false,
       preload: path.join(__dirname, 'preload.js'),
     },
@@ -166,12 +216,33 @@ function createWindow(): void {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
+  // Navigation controls: deny-all beyond the packaged renderer
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    // Allow only the packaged file:// renderer origin
+    if (!url.startsWith('file://')) {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => {
+    return { action: 'deny' as const };
+  });
+
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+
+  // Refresh tray menu label on show/hide so Show/Hide stays accurate
+  mainWindow.on('show', () => {
+    tray?.setContextMenu(buildTrayContextMenu());
+  });
+
+  mainWindow.on('hide', () => {
+    tray?.setContextMenu(buildTrayContextMenu());
   });
 
   // Hide instead of close when tray is active
@@ -188,6 +259,7 @@ function createWindow(): void {
 // ------------------------------------------------------------------
 function initEngine(): void {
   config = resolveConfig();
+  classifierConfig = loadClassifierConfig();
   const adapters = getAllAdapters();
   indexer = new Indexer(adapters, config);
   db = indexer.getDb();
@@ -208,11 +280,21 @@ async function runIndexToday(): Promise<void> {
     sendIndexerEvent(event);
   });
 
-  // Update orphan count for tray tooltip
+  // Update orphan count for tray tooltip -- only count actionable orphans
   if (db) {
     try {
       const orphans = detectOrphans(db, {}, config);
-      openLoopCount = orphans.length;
+      const allStates = getLoopStatesBulk(db, orphans.map(o => ({ tool: o.session.tool, sessionId: o.session.sessionId })));
+      let actionable = 0;
+      for (const o of orphans) {
+        const key = `${o.session.tool}:${o.session.sessionId}`;
+        const state = allStates.get(key);
+        if (!state) { actionable++; continue; }
+        if (state.state === 'resolved' || state.state === 'dismissed' || state.state === 'parked') continue;
+        if (state.state === 'snoozed' && state.snoozeUntil && Date.parse(state.snoozeUntil) > Date.now()) continue;
+        actionable++;
+      }
+      openLoopCount = actionable;
       updateTrayTooltip();
       tray?.setContextMenu(buildTrayContextMenu());
     } catch {
@@ -257,9 +339,11 @@ function wireIpcHandlers(): void {
     mainWindow?.close();
   });
 
-  // Open external — protocol-validated
-  ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (_event, url: string) => {
+  // Open external — protocol-validated, sender-verified
+  ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, async (event, url: string) => {
+    verifySender(event);
     try {
+      if (typeof url !== 'string') throw new Error('URL must be a string');
       const parsed = new URL(url);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error(`Blocked protocol: ${parsed.protocol}`);
@@ -271,8 +355,10 @@ function wireIpcHandlers(): void {
   });
 
   // Query sessions
-  ipcMain.handle(IPC_CHANNELS.QUERY_SESSIONS, async (_event, range: DateRangeQuery) => {
+  ipcMain.handle(IPC_CHANNELS.QUERY_SESSIONS, async (event, range: DateRangeQuery) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    assertDateRange(range);
     try {
       return querySessions(db, range ?? {}, config);
     } catch (err) {
@@ -282,8 +368,10 @@ function wireIpcHandlers(): void {
   });
 
   // Query orphans
-  ipcMain.handle(IPC_CHANNELS.QUERY_ORPHANS, async (_event, range: DateRangeQuery) => {
+  ipcMain.handle(IPC_CHANNELS.QUERY_ORPHANS, async (event, range: DateRangeQuery) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    assertDateRange(range);
     try {
       return detectOrphans(db, range ?? {}, config);
     } catch (err) {
@@ -347,21 +435,44 @@ function wireIpcHandlers(): void {
   });
 
   // Loop state: get
-  ipcMain.handle(IPC_CHANNELS.LOOP_STATE_GET, async (_event, tool: string, sessionId: string) => {
+  ipcMain.handle(IPC_CHANNELS.LOOP_STATE_GET, async (event, tool: string, sessionId: string) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    assertTool(tool);
+    assertSessionId(sessionId);
     try {
-      return getLoopState(db, tool as AgentTool, sessionId);
+      return getLoopState(db, tool, sessionId);
     } catch (err) {
       console.error('[OpenLoops] getLoopState failed:', err);
       throw err;
     }
   });
 
-  // Loop state: set
-  ipcMain.handle(IPC_CHANNELS.LOOP_STATE_SET, async (_event, tool: string, sessionId: string, state: string, snoozeUntil?: string) => {
+  // Loop state: set -- with contradictory-write rejection
+  ipcMain.handle(IPC_CHANNELS.LOOP_STATE_SET, async (event, tool: string, sessionId: string, state: string, snoozeUntil?: string) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    assertTool(tool);
+    assertSessionId(sessionId);
+    assertState(state);
+
+    // Reject contradictory writes: snoozed requires snoozeUntil, non-snoozed must not have it
+    if (state === 'snoozed' && !snoozeUntil) {
+      throw new Error('State "snoozed" requires a snoozeUntil timestamp');
+    }
+    if (state !== 'snoozed' && snoozeUntil) {
+      throw new Error(`State "${state}" must not have a snoozeUntil timestamp`);
+    }
+    // Validate snoozeUntil is a valid ISO date if provided
+    if (snoozeUntil) {
+      const ts = Date.parse(snoozeUntil);
+      if (isNaN(ts)) {
+        throw new Error('Invalid snoozeUntil timestamp');
+      }
+    }
+
     try {
-      setLoopState(db, tool as AgentTool, sessionId, state as LoopStateValue, snoozeUntil);
+      setLoopState(db, tool, sessionId, state, snoozeUntil);
     } catch (err) {
       console.error('[OpenLoops] setLoopState failed:', err);
       throw err;
@@ -369,10 +480,25 @@ function wireIpcHandlers(): void {
   });
 
   // Loop state: bulk get
-  ipcMain.handle(IPC_CHANNELS.LOOP_STATES_BULK, async (_event, keys: Array<{ tool: string; sessionId: string }>) => {
+  ipcMain.handle(IPC_CHANNELS.LOOP_STATES_BULK, async (event, keys: Array<{ tool: string; sessionId: string }>) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    // Validate, cap, and deduplicate
+    if (!Array.isArray(keys)) throw new Error('Keys must be an array');
+    if (keys.length > 5000) throw new Error('Too many keys (max 5000)');
+    const seen = new Set<string>();
+    const deduped: Array<{ tool: string; sessionId: string }> = [];
+    for (const k of keys) {
+      assertTool(k.tool);
+      assertSessionId(k.sessionId);
+      const composite = `${k.tool}:${k.sessionId}`;
+      if (!seen.has(composite)) {
+        seen.add(composite);
+        deduped.push(k);
+      }
+    }
     try {
-      const stateMap = getLoopStatesBulk(db, keys as Array<{ tool: AgentTool; sessionId: string }>);
+      const stateMap = getLoopStatesBulk(db, deduped as Array<{ tool: AgentTool; sessionId: string }>);
       // Convert Map to plain object for IPC serialization
       const result: Record<string, import('../types.js').LoopState> = {};
       for (const [key, value] of stateMap) {
@@ -385,13 +511,14 @@ function wireIpcHandlers(): void {
     }
   });
 
-  // Brief: generate
-  ipcMain.handle(IPC_CHANNELS.BRIEF_GENERATE, async (_event, tool: string, sessionId: string) => {
+  // Brief: generate -- uses single-row getSession to avoid O(DB) scan
+  ipcMain.handle(IPC_CHANNELS.BRIEF_GENERATE, async (event, tool: string, sessionId: string) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    assertTool(tool);
+    assertSessionId(sessionId);
     try {
-      // Find the full session object first
-      const sessions = querySessions(db, {}, config);
-      const session = sessions.find(s => s.tool === tool && s.sessionId === sessionId);
+      const session = getSession(db, tool as AgentTool, sessionId, config);
       if (!session) {
         throw new Error(`Session not found: ${tool}:${sessionId}`);
       }
@@ -402,12 +529,14 @@ function wireIpcHandlers(): void {
     }
   });
 
-  // Classifier: split sessions
-  ipcMain.handle(IPC_CHANNELS.CLASSIFIER_SPLIT, async (_event, range: DateRangeQuery) => {
+  // Classifier: split sessions -- wired to user config (Finding 5)
+  ipcMain.handle(IPC_CHANNELS.CLASSIFIER_SPLIT, async (event, range: DateRangeQuery) => {
+    verifySender(event);
     if (!db) throw new Error('Database not initialized');
+    assertDateRange(range);
     try {
       const sessions = querySessions(db, range ?? {}, config);
-      return classifySessions(sessions);
+      return classifySessions(sessions, classifierConfig);
     } catch (err) {
       console.error('[OpenLoops] classifySessions failed:', err);
       throw err;
@@ -462,6 +591,10 @@ app.on('will-quit', () => {
   if (reindexInterval) {
     clearInterval(reindexInterval);
     reindexInterval = null;
+  }
+  if (tray) {
+    tray.destroy();
+    tray = null;
   }
   if (indexer) {
     indexer.stop();

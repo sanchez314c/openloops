@@ -132,6 +132,40 @@ function loadTodosForSessions(db: Database.Database, sessionKeys: Array<{ tool: 
   return map;
 }
 
+/** Fetch a single session by (tool, sessionId). O(1) instead of O(DB). */
+export function getSession(db: Database.Database, tool: string, sessionId: string, config: LoopsConfig): Session | null {
+  const row = db.prepare(`
+    SELECT s.session_id, s.tool, s.project_path, s.project_slug, s.file_path,
+           s.first_activity, s.last_activity, s.goal_seed, s.message_count,
+           s.parse_warnings, s.todo_snapshot_ts
+    FROM sessions s WHERE s.tool = ? AND s.session_id = ?
+  `).get(tool, sessionId) as SessionRow | undefined;
+
+  if (!row) return null;
+
+  const todos = loadTodosForSessions(db, [{ tool: row.tool, sessionId: row.session_id }]);
+  const snapshot = todos.get(todoKey(row.tool, row.session_id));
+  const now = Date.now();
+  const ageMin = (now - new Date(row.last_activity).getTime()) / 60_000;
+
+  let latestTodos: TodoSnapshot | null;
+  if (snapshot) {
+    latestTodos = snapshot;
+  } else if (row.todo_snapshot_ts) {
+    latestTodos = { todos: [], timestamp: row.todo_snapshot_ts };
+  } else {
+    latestTodos = null;
+  }
+
+  return {
+    sessionId: row.session_id, tool: row.tool as Session['tool'],
+    projectPath: row.project_path, projectSlug: row.project_slug,
+    filePath: row.file_path, lastActivity: row.last_activity,
+    live: ageMin <= config.livenessThresholdMinutes, goalSeed: row.goal_seed,
+    latestTodos, messageCount: row.message_count, firstActivity: row.first_activity,
+  };
+}
+
 export function getSessionCount(db: Database.Database): number {
   return (db.prepare('SELECT COUNT(*) as cnt FROM sessions').get() as { cnt: number }).cnt;
 }

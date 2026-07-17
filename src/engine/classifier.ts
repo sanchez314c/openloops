@@ -18,15 +18,50 @@ export interface ClassifierConfig {
 export const DEFAULT_CLASSIFIER_CONFIG: ClassifierConfig = {
   automatedPatterns: [
     { pattern: 'HEARTBEAT\\s*PULSE', label: 'Heartbeat pulse' },
-    { pattern: '(?:cron|scheduled|timer)\\s+(?:wakeup|trigger|run|job)', label: 'Scheduled wakeup' },
-    { pattern: 'FORGE\\s+(?:Phase|Skill|pipeline)\\s+\\d+', label: 'Forge pipeline resume' },
-    { pattern: '/loop\\s+', label: 'Loop command invocation' },
-    { pattern: '(?:automated|auto[_-]?run|batch)\\s+', label: 'Automated run' },
-    { pattern: 'babysit[_-]?prs?', label: 'PR babysitter' },
-    { pattern: '(?:daily|hourly|nightly)\\s+(?:check|scan|run|build|report)', label: 'Scheduled check' },
-    { pattern: 'cortana:loop', label: 'Cortana heartbeat' },
+    // Anchored near start: require the automation keyword to lead the goal
+    { pattern: '^\\s*(?:cron|scheduled|timer)\\s+(?:wakeup|trigger|run|job)\\b', label: 'Scheduled wakeup' },
+    { pattern: '^\\s*FORGE\\s+(?:Phase|Skill|pipeline)\\s+\\d+', label: 'Forge pipeline resume' },
+    { pattern: '^\\s*/loop\\s+', label: 'Loop command invocation' },
+    // Word-bounded: "automated run" but not "the automated run button"
+    { pattern: '^\\s*(?:automated|auto[_-]?run|batch)\\s+', label: 'Automated run' },
+    { pattern: '\\bbabysit[_-]?prs?\\b', label: 'PR babysitter' },
+    // Anchored near start to prevent matching "Document nightly build failures"
+    { pattern: '^\\s*(?:daily|hourly|nightly)\\s+(?:check|scan|run|build|report)\\b', label: 'Scheduled check' },
+    { pattern: '\\bcortana:loop\\b', label: 'Cortana heartbeat' },
   ],
 };
+
+/** Maximum goal seed length that will be matched against patterns.
+ *  This bounds regex evaluation time as defense against ReDoS. */
+export const GOAL_SEED_MATCH_LIMIT = 500;
+
+/** Check if a regex pattern contains nested quantifiers (a+)+, (a*)+, etc.
+ *  These are the primary source of catastrophic backtracking. */
+export function hasNestedQuantifiers(pattern: string): boolean {
+  // Detect patterns like (x+)+, (x*)+, (x{n})+, (x+)*, etc.
+  return /\([^)]*[+*}][^)]*\)[+*{]/.test(pattern) ||
+         /\([^)]*[+*}]\)[+*{]/.test(pattern);
+}
+
+/**
+ * Precompile patterns from a config, skipping invalid regexes with a diagnostic.
+ * Call once at startup, not per-session.
+ */
+export function compilePatterns(config: ClassifierConfig): Array<{ re: RegExp; label: string }> {
+  const compiled: Array<{ re: RegExp; label: string }> = [];
+  for (const entry of config.automatedPatterns) {
+    try {
+      if (hasNestedQuantifiers(entry.pattern)) {
+        console.error(`[classifier] skipping pattern with nested quantifiers (ReDoS risk): "${entry.pattern}"`);
+        continue;
+      }
+      compiled.push({ re: new RegExp(entry.pattern, 'i'), label: entry.label });
+    } catch (err) {
+      console.error(`[classifier] skipping invalid pattern "${entry.pattern}":`, err);
+    }
+  }
+  return compiled;
+}
 
 /** Check if a single goal seed matches any automated pattern. */
 export function isAutomatedSession(
@@ -35,10 +70,20 @@ export function isAutomatedSession(
 ): boolean {
   if (!goalSeed) return false;
 
+  // Bound goal seed length to prevent ReDoS on pathological inputs
+  const bounded = goalSeed.length > GOAL_SEED_MATCH_LIMIT
+    ? goalSeed.slice(0, GOAL_SEED_MATCH_LIMIT)
+    : goalSeed;
+
   const patterns = (config ?? DEFAULT_CLASSIFIER_CONFIG).automatedPatterns;
   for (const entry of patterns) {
-    const regex = new RegExp(entry.pattern, 'i');
-    if (regex.test(goalSeed)) return true;
+    try {
+      if (hasNestedQuantifiers(entry.pattern)) continue;
+      const regex = new RegExp(entry.pattern, 'i');
+      if (regex.test(bounded)) return true;
+    } catch {
+      // Skip invalid patterns at runtime too (defense in depth)
+    }
   }
   return false;
 }

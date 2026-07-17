@@ -7,6 +7,26 @@
 
 import type { Session, TodoItem, AgentTool } from '../types.js';
 
+/**
+ * POSIX single-quote shell escaping: wrap in '...' and escape embedded
+ * single quotes as '\'' (end quote, literal backslash-quote, reopen).
+ * Also rejects control characters and newlines which have no safe shell representation.
+ */
+export function shSingle(s: string): string {
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\n\r]/.test(s)) {
+    throw new Error('Shell argument contains control characters');
+  }
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Validate session ID format. Claude/Codex use UUIDs, opencode uses integer IDs.
+ * Defense-in-depth: rejects anything outside [A-Za-z0-9_-] at index time.
+ */
+export function isValidSessionId(id: string): boolean {
+  return /^[A-Za-z0-9_-]+$/.test(id) && id.length > 0 && id.length <= 256;
+}
+
 export interface ResumeCommand {
   tool: string;
   command: string;
@@ -53,21 +73,21 @@ export function getResumeCommands(session: Session): ResumeCommand[] {
     case 'claude':
       commands.push({
         tool: 'claude',
-        command: `claude --resume ${session.sessionId}`,
+        command: `claude --resume ${shSingle(session.sessionId)}`,
         workingDir: session.projectPath,
       });
       break;
     case 'codex':
       commands.push({
         tool: 'codex',
-        command: `codex resume ${session.sessionId}`,
+        command: `codex resume ${shSingle(session.sessionId)}`,
         workingDir: session.projectPath,
       });
       break;
     case 'opencode':
       commands.push({
         tool: 'opencode',
-        command: `opencode ${session.projectPath}`,
+        command: `opencode ${shSingle(session.projectPath)}`,
         workingDir: session.projectPath,
         note: 'Resume from session list in TUI (no CLI resume command available)',
       });
@@ -144,7 +164,7 @@ export function formatBriefText(brief: ResumptionBrief): string {
     lines.push('');
     lines.push('## Resume Commands');
     for (const cmd of brief.resumeCommands) {
-      lines.push(`cd ${cmd.workingDir} && ${cmd.command}`);
+      lines.push(`cd ${shSingle(cmd.workingDir)} && ${cmd.command}`);
       if (cmd.note) {
         lines.push(`# ${cmd.note}`);
       }

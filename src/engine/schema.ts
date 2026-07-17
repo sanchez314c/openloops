@@ -105,30 +105,50 @@ export function openDatabase(config?: LoopsConfig): Database.Database {
     const versionRow = db.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string } | undefined;
-    const currentVersion = versionRow ? Number(versionRow.value) : 0;
+    const rawVersion = versionRow?.value;
+    const currentVersion = rawVersion != null ? Number(rawVersion) : 0;
+
+    // Schema version guard: require positive safe integer
+    if (!Number.isSafeInteger(currentVersion) || currentVersion < 0) {
+      db.close();
+      throw new Error(`Invalid schema version: ${String(rawVersion)}`);
+    }
+
+    // Refuse to open databases from a future version this code does not understand
+    if (currentVersion > SCHEMA_VERSION) {
+      db.close();
+      throw new Error(
+        `Database schema version ${currentVersion} is newer than supported version ${SCHEMA_VERSION}. ` +
+        'Upgrade OpenLoops to open this database.'
+      );
+    }
 
     if (currentVersion < SCHEMA_VERSION) {
-      if (currentVersion >= 2) {
-        // Additive migration from v2 to v3: preserve existing data, add new table
-        db.exec(`
-          CREATE TABLE IF NOT EXISTS loop_states (
-            tool TEXT NOT NULL,
-            session_id TEXT NOT NULL,
-            state TEXT NOT NULL DEFAULT 'open',
-            updated_at TEXT NOT NULL,
-            snooze_until TEXT,
-            notes TEXT,
-            PRIMARY KEY (tool, session_id),
-            FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
-            CONSTRAINT valid_state CHECK (state IN ('open', 'urgent', 'parked', 'snoozed', 'resolved', 'dismissed'))
-          );
-        `);
-      } else {
-        // Destructive migration from v0/v1: drop and recreate everything
-        db.exec('DROP TABLE IF EXISTS loop_states; DROP TABLE IF EXISTS todos; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS indexer_progress;');
-        db.exec(CREATE_TABLES);
-      }
-      db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
+      // Wrap migration DDL + meta bump in one transaction
+      const migrate = db.transaction(() => {
+        if (currentVersion >= 2) {
+          // Additive migration from v2 to v3: preserve existing data, add new table
+          db.exec(`
+            CREATE TABLE IF NOT EXISTS loop_states (
+              tool TEXT NOT NULL,
+              session_id TEXT NOT NULL,
+              state TEXT NOT NULL DEFAULT 'open',
+              updated_at TEXT NOT NULL,
+              snooze_until TEXT,
+              notes TEXT,
+              PRIMARY KEY (tool, session_id),
+              FOREIGN KEY (tool, session_id) REFERENCES sessions(tool, session_id) ON DELETE CASCADE,
+              CONSTRAINT valid_state CHECK (state IN ('open', 'urgent', 'parked', 'snoozed', 'resolved', 'dismissed'))
+            );
+          `);
+        } else {
+          // Destructive migration from v0/v1: drop and recreate everything
+          db.exec('DROP TABLE IF EXISTS loop_states; DROP TABLE IF EXISTS todos; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS indexer_progress;');
+          db.exec(CREATE_TABLES);
+        }
+        db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
+      });
+      migrate();
     }
   }
 
@@ -246,13 +266,26 @@ interface LoopStateRow {
   notes: string | null;
 }
 
+/** Normalize snooze expiry: if snoozed with a past deadline, treat as open. */
 function rowToLoopState(row: LoopStateRow): LoopState {
+  let state = row.state as LoopState['state'];
+  let snoozeUntil = row.snooze_until;
+
+  // Expired snooze normalization: if snoozed with a past snooze_until, flip to open
+  if (state === 'snoozed' && snoozeUntil != null) {
+    const expiryMs = Date.parse(snoozeUntil);
+    if (!isNaN(expiryMs) && expiryMs <= Date.now()) {
+      state = 'open';
+      snoozeUntil = null;
+    }
+  }
+
   return {
     tool: row.tool as AgentTool,
     sessionId: row.session_id,
-    state: row.state as LoopState['state'],
+    state,
     updatedAt: row.updated_at,
-    snoozeUntil: row.snooze_until,
+    snoozeUntil,
     notes: row.notes,
   };
 }

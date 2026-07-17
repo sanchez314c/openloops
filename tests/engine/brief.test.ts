@@ -104,35 +104,35 @@ describe('generateBrief', () => {
 // getResumeCommands per tool
 // ---------------------------------------------------------------------------
 describe('getResumeCommands', () => {
-  it('generates claude resume command', () => {
+  it('generates claude resume command (shell-quoted)', () => {
     const session = makeSession({ tool: 'claude', sessionId: 'sess-001' });
     const cmds = getResumeCommands(session);
 
     expect(cmds).toHaveLength(1);
     expect(cmds[0]!.tool).toBe('claude');
-    expect(cmds[0]!.command).toBe('claude --resume sess-001');
+    expect(cmds[0]!.command).toBe("claude --resume 'sess-001'");
     expect(cmds[0]!.workingDir).toBe('/home/user/project');
     expect(cmds[0]!.note).toBeUndefined();
   });
 
-  it('generates codex resume command', () => {
+  it('generates codex resume command (shell-quoted)', () => {
     const session = makeSession({ tool: 'codex', sessionId: 'sess-002' });
     const cmds = getResumeCommands(session);
 
     expect(cmds).toHaveLength(1);
     expect(cmds[0]!.tool).toBe('codex');
-    expect(cmds[0]!.command).toBe('codex resume sess-002');
+    expect(cmds[0]!.command).toBe("codex resume 'sess-002'");
     expect(cmds[0]!.workingDir).toBe('/home/user/project');
     expect(cmds[0]!.note).toBeUndefined();
   });
 
-  it('generates opencode resume command with note', () => {
+  it('generates opencode resume command with note (shell-quoted)', () => {
     const session = makeSession({ tool: 'opencode', sessionId: 'sess-003' });
     const cmds = getResumeCommands(session);
 
     expect(cmds).toHaveLength(1);
     expect(cmds[0]!.tool).toBe('opencode');
-    expect(cmds[0]!.command).toContain('opencode /home/user/project');
+    expect(cmds[0]!.command).toBe("opencode '/home/user/project'");
     expect(cmds[0]!.note).toBeTruthy();
     expect(cmds[0]!.note).toContain('no CLI resume command');
   });
@@ -179,7 +179,7 @@ describe('formatBriefText', () => {
     expect(text).toContain('Project: /home/user/project');
     // Resume commands
     expect(text).toContain('## Resume Commands');
-    expect(text).toContain('claude --resume abc-123');
+    expect(text).toContain("claude --resume 'abc-123'");
   });
 
   it('shows "No goal seed captured" when goalSeed is null', () => {
@@ -187,7 +187,7 @@ describe('formatBriefText', () => {
     expect(brief.briefText).toContain('No goal seed captured');
   });
 
-  it('includes opencode note in formatted text', () => {
+  it('includes opencode note in formatted text (shell-quoted)', () => {
     const brief = generateBrief(makeSession({ tool: 'opencode', sessionId: 'oc-1' }));
     expect(brief.briefText).toContain('# Resume from session list');
   });

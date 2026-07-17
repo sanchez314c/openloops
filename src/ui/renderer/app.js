@@ -282,9 +282,11 @@ function renderStats() {
     document.getElementById('statSessions').textContent = sessions.length;
     document.getElementById('statLive').textContent = liveSessions.length;
 
+    // Use isActionableOrphan for consistent count across all surfaces
+    const actionableCount = orphans.filter(isActionableOrphan).length;
     const orphanEl = document.getElementById('statOrphans');
-    orphanEl.textContent = orphans.length;
-    orphanEl.className = 'stat-value' + (orphans.length > 0 ? ' warning' : '');
+    orphanEl.textContent = actionableCount;
+    orphanEl.className = 'stat-value' + (actionableCount > 0 ? ' warning' : '');
 
     document.getElementById('statTools').textContent = toolSet.size;
     document.getElementById('statusItems').textContent = sessions.length + ' session' + (sessions.length !== 1 ? 's' : '');
@@ -327,25 +329,19 @@ function renderSessions() {
 }
 
 function renderOrphans() {
-    const deadPending = orphans.filter(o => o.reason === 'dead_with_pending_todos');
-    const idleIncomplete = orphans.filter(o => o.reason === 'idle_with_incomplete_todos');
-    const noData = orphans.filter(o => o.reason === 'no_todo_data');
+    const actionable = orphans.filter(isActionableOrphan);
+    const deadPending = actionable.filter(o => o.reason === 'dead_with_pending_todos');
+    const idleIncomplete = actionable.filter(o => o.reason === 'idle_with_incomplete_todos');
+    const noData = actionable.filter(o => o.reason === 'no_todo_data');
 
-    document.getElementById('orphanCount').textContent = orphans.length;
+    // Consistent count: only actionable orphans
+    document.getElementById('orphanCount').textContent = actionable.length;
 
-    // Filter out resolved/dismissed from display
-    const filterActive = (list) => list.filter(o => {
-        const key = o.session.tool + ':' + o.session.sessionId;
-        const state = loopStates[key];
-        return !state || (state.state !== 'resolved' && state.state !== 'dismissed');
-    });
+    renderOrphanGroup('deadPending', deadPending);
+    renderOrphanGroup('idleIncomplete', idleIncomplete);
+    renderOrphanGroup('noData', noData);
 
-    renderOrphanGroup('deadPending', filterActive(deadPending));
-    renderOrphanGroup('idleIncomplete', filterActive(idleIncomplete));
-    renderOrphanGroup('noData', filterActive(noData));
-
-    const totalVisible = filterActive(deadPending).length + filterActive(idleIncomplete).length + filterActive(noData).length;
-    document.getElementById('orphanEmpty').style.display = totalVisible === 0 ? 'flex' : 'none';
+    document.getElementById('orphanEmpty').style.display = actionable.length === 0 ? 'flex' : 'none';
 }
 
 function renderOrphanGroup(prefix, items) {
@@ -379,9 +375,9 @@ function renderSessionCard(session, context, orphan) {
     const stateBadge = state && state.state !== 'open' ? renderStateBadge(state.state) : '';
 
     return `
-        <div class="session-card${liveClass}${stateClass}${expandedClass}" data-key="${key}" data-tool="${session.tool}" data-session-id="${session.sessionId}">
+        <div class="session-card${liveClass}${stateClass}${expandedClass}" data-key="${escapeAttr(key)}" data-tool="${escapeAttr(session.tool)}" data-session-id="${escapeAttr(session.sessionId)}">
             <div class="card-header">
-                <span class="tool-badge ${session.tool}">${session.tool}</span>
+                <span class="tool-badge ${escapeAttr(session.tool)}">${escapeHtml(session.tool)}</span>
                 <span class="project-name">${escapeHtml(session.projectSlug)}</span>
                 ${session.live ? '<span class="live-dot"></span>' : ''}
                 ${stateBadge}
@@ -392,10 +388,10 @@ function renderSessionCard(session, context, orphan) {
             ${todoHtml}
             <div class="session-meta">
                 <span class="meta-item">${session.messageCount} msgs</span>
-                <span class="meta-item">${session.projectPath}</span>
+                <span class="meta-item">${escapeHtml(session.projectPath)}</span>
             </div>
             ${actionsHtml}
-            <div class="detail-panel" id="detail-${key.replace(':', '-')}"></div>
+            <div class="detail-panel" id="detail-${escapeAttr(key.replace(':', '-'))}"></div>
         </div>
     `;
 }
@@ -440,33 +436,34 @@ function renderActions(session, state) {
     const key = session.tool + ':' + session.sessionId;
     let buttons = '';
 
+    const eKey = escapeAttr(key);
     if (currentState !== 'urgent') {
-        buttons += `<button class="action-btn urgent" data-action="urgent" data-key="${key}">Mark Urgent</button>`;
+        buttons += `<button class="action-btn urgent" data-action="urgent" data-key="${eKey}">Mark Urgent</button>`;
     }
     if (currentState !== 'parked') {
-        buttons += `<button class="action-btn park" data-action="parked" data-key="${key}">Park</button>`;
+        buttons += `<button class="action-btn park" data-action="parked" data-key="${eKey}">Park</button>`;
     }
     if (currentState !== 'snoozed') {
-        buttons += `<button class="action-btn snooze" data-action="snooze-toggle" data-key="${key}">Snooze</button>`;
+        buttons += `<button class="action-btn snooze" data-action="snooze-toggle" data-key="${eKey}">Snooze</button>`;
     }
     if (currentState !== 'resolved') {
-        buttons += `<button class="action-btn resolve" data-action="resolved" data-key="${key}">Resolve</button>`;
+        buttons += `<button class="action-btn resolve" data-action="resolved" data-key="${eKey}">Resolve</button>`;
     }
     if (currentState !== 'dismissed') {
-        buttons += `<button class="action-btn dismiss" data-action="dismissed" data-key="${key}">Dismiss</button>`;
+        buttons += `<button class="action-btn dismiss" data-action="dismissed" data-key="${eKey}">Dismiss</button>`;
     }
     if (currentState !== 'open' && currentState) {
-        buttons += `<button class="action-btn" data-action="open" data-key="${key}">Reopen</button>`;
+        buttons += `<button class="action-btn" data-action="open" data-key="${eKey}">Reopen</button>`;
     }
 
     return `
         <div class="card-actions">${buttons}</div>
-        <div class="snooze-picker" id="snooze-${key.replace(':', '-')}">
-            <button class="snooze-option" data-duration="30" data-key="${key}">30m</button>
-            <button class="snooze-option" data-duration="60" data-key="${key}">1h</button>
-            <button class="snooze-option" data-duration="240" data-key="${key}">4h</button>
-            <button class="snooze-option" data-duration="1440" data-key="${key}">1d</button>
-            <button class="snooze-option" data-duration="10080" data-key="${key}">1w</button>
+        <div class="snooze-picker" id="snooze-${escapeAttr(key.replace(':', '-'))}">
+            <button class="snooze-option" data-duration="30" data-key="${eKey}">30m</button>
+            <button class="snooze-option" data-duration="60" data-key="${eKey}">1h</button>
+            <button class="snooze-option" data-duration="240" data-key="${eKey}">4h</button>
+            <button class="snooze-option" data-duration="1440" data-key="${eKey}">1d</button>
+            <button class="snooze-option" data-duration="10080" data-key="${eKey}">1w</button>
         </div>
     `;
 }
@@ -489,6 +486,10 @@ function wireCardInteractions(container) {
             e.stopPropagation();
             const action = btn.dataset.action;
             const key = btn.dataset.key;
+            // Read tool/sessionId from parent card data attributes
+            const card = btn.closest('.session-card');
+            const tool = card ? card.dataset.tool : undefined;
+            const sessionId = card ? card.dataset.sessionId : undefined;
 
             if (action === 'snooze-toggle') {
                 const picker = document.getElementById('snooze-' + key.replace(':', '-'));
@@ -496,7 +497,7 @@ function wireCardInteractions(container) {
                 return;
             }
 
-            setLoopAction(key, action);
+            setLoopAction(key, action, undefined, tool, sessionId);
         });
     });
 
@@ -505,9 +506,12 @@ function wireCardInteractions(container) {
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
             const key = btn.dataset.key;
+            const card = btn.closest('.session-card');
+            const tool = card ? card.dataset.tool : undefined;
+            const sessionId = card ? card.dataset.sessionId : undefined;
             const minutes = parseInt(btn.dataset.duration);
             const until = new Date(Date.now() + minutes * 60000).toISOString();
-            setLoopAction(key, 'snoozed', until);
+            setLoopAction(key, 'snoozed', until, tool, sessionId);
         });
     });
 }
@@ -540,7 +544,9 @@ async function toggleCard(key, cardEl) {
     panel.innerHTML = '<div class="skeleton skeleton-card" style="height:120px"></div>';
 
     try {
-        const [tool, sessionId] = key.split(':');
+        // Read tool/sessionId from data attributes to avoid brittle split(':') parsing
+        const tool = cardEl.dataset.tool;
+        const sessionId = cardEl.dataset.sessionId;
         const brief = await window.openloops.generateBrief(tool, sessionId);
         briefCache[key] = brief;
         panel.innerHTML = renderBriefPanel(brief);
@@ -597,7 +603,7 @@ function renderBriefPanel(brief) {
     </div>`;
 
     // Copy button
-    html += `<button class="copy-brief-btn" data-brief-key="${brief.tool}:${brief.sessionId}">
+    html += `<button class="copy-brief-btn" data-brief-key="${escapeAttr(brief.tool + ':' + brief.sessionId)}">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         Copy Brief
     </button>`;
@@ -630,8 +636,13 @@ function wireBriefActions(panel) {
 }
 
 // ── Loop State Actions ─────────────────────────────────────────────
-async function setLoopAction(key, state, snoozeUntil) {
-    const [tool, sessionId] = key.split(':');
+async function setLoopAction(key, state, snoozeUntil, tool, sessionId) {
+    // If tool/sessionId not passed, extract from the key (backward compat)
+    if (!tool || !sessionId) {
+        const idx = key.indexOf(':');
+        tool = key.slice(0, idx);
+        sessionId = key.slice(idx + 1);
+    }
     try {
         await window.openloops.setLoopState(tool, sessionId, state, snoozeUntil || undefined);
         loopStates[key] = { tool, sessionId, state, updatedAt: new Date().toISOString(), snoozeUntil: snoozeUntil || null, notes: null };
@@ -702,4 +713,31 @@ function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
+}
+
+/** Escape a string for safe insertion into HTML attribute values (double-quoted). */
+function escapeAttr(s) {
+    if (s == null) return '';
+    return String(s).replace(/[&<>"'`=/]/g, c =>
+        ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;','=':'&#61;','/':'&#47;'}[c]));
+}
+
+/**
+ * Predicate: is this orphan actionable?
+ * An orphan is NOT actionable if its state is resolved, dismissed,
+ * actively snoozed (state === 'snoozed' and snooze_until is in the future),
+ * or parked.
+ */
+function isActionableOrphan(orphan) {
+    const key = orphan.session.tool + ':' + orphan.session.sessionId;
+    const state = loopStates[key];
+    if (!state) return true;
+    if (state.state === 'resolved' || state.state === 'dismissed') return false;
+    if (state.state === 'snoozed') {
+        // Active snooze: hide while snooze is in the future
+        if (state.snoozeUntil && new Date(state.snoozeUntil).getTime() > Date.now()) return false;
+        // Expired snooze: treat as open (actionable)
+    }
+    if (state.state === 'parked') return false;
+    return true;
 }
