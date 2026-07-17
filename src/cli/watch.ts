@@ -4,13 +4,14 @@
  * File-watcher emitting session-appeared / went-idle / orphan-status-changed
  * events to stdout. Clean SIGINT shutdown.
  *
- * Uses chokidar for reliable recursive file watching on Linux.
+ * Refactored in Phase 3 to consume SessionActivityMonitor —
+ * same watcher service used by the Electron main process.
  */
 
-import { watch as chokidarWatch, type FSWatcher } from 'chokidar';
 import type { LoopsConfig } from '../types.js';
 import { getAllAdapters } from '../adapters/index.js';
 import { Indexer, querySessions, detectOrphans, resolvePreset } from '../engine/index.js';
+import { SessionActivityMonitor } from '../engine/activity-monitor.js';
 import { resolveConfig } from '../config.js';
 
 export interface WatchEvent {
@@ -48,7 +49,7 @@ export async function runWatch(
     knownSessions.set(s.sessionId, { live: s.live, lastActivity: s.lastActivity });
   }
 
-  // Detect orphans on first scan (Finding #17c)
+  // Detect orphans on first scan
   const initialOrphans = detectOrphans(indexer.getDb(), initialRange, config);
   for (const o of initialOrphans) {
     if (o.reason === 'dead_with_pending_todos') {
@@ -64,16 +65,20 @@ export async function runWatch(
 
   callback({ type: 'info', message: `Watching ${sessions.length} sessions. Monitoring for changes...`, timestamp: new Date().toISOString() });
 
-  const watchPaths: string[] = [];
-  for (const adapter of adapters) watchPaths.push(...adapter.getWatchPaths(config));
+  // Use SessionActivityMonitor for file watching
+  const monitor = new SessionActivityMonitor({
+    adapters,
+    config,
+    debounceMs: 1000,
+    idleThresholdMs: config.livenessThresholdMinutes * 60_000,
+    idleCheckIntervalMs: 60_000,
+  });
 
-  let watcher: FSWatcher | null = null;
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
+  // On any activity event, re-index and diff sessions
   const reindex = async () => {
     try {
       await indexer.index();
-      // Refresh todayRange each cycle (Finding #17a)
+      // Refresh todayRange each cycle
       const currentRange = resolvePreset('today');
       const currentSessions = querySessions(indexer.getDb(), currentRange, config);
 
@@ -89,7 +94,7 @@ export async function runWatch(
         knownSessions.set(s.sessionId, { live: s.live, lastActivity: s.lastActivity });
       }
 
-      // Orphan detection (Finding #17c -- no prev?.live gate, track known orphans)
+      // Orphan detection
       const orphans = detectOrphans(indexer.getDb(), currentRange, config);
       for (const o of orphans) {
         if (o.reason === 'dead_with_pending_todos' && !knownOrphans.has(o.session.sessionId)) {
@@ -100,22 +105,19 @@ export async function runWatch(
     } catch { /* swallow during watch */ }
   };
 
-  if (watchPaths.length > 0) {
-    watcher = chokidarWatch(watchPaths, {
-      ignoreInitial: true, persistent: true, depth: 10,
-      awaitWriteFinish: { stabilityThreshold: 2000, pollInterval: 500 },
-    });
-    watcher.on('change', () => { if (debounceTimer) clearTimeout(debounceTimer); debounceTimer = setTimeout(reindex, 3000); });
-    watcher.on('add', () => { if (debounceTimer) clearTimeout(debounceTimer); debounceTimer = setTimeout(reindex, 1000); });
-  }
+  // Wire monitor events to re-index
+  monitor.on('session-active', () => { reindex(); });
+  monitor.on('session-idle', () => { reindex(); });
 
-  // Finding #17b: periodic timer for idle transitions without fs events
+  // Start the monitor
+  await monitor.start();
+
+  // Periodic idle check timer for transitions without fs events
   const idleCheckInterval = setInterval(reindex, 60_000);
 
   const stop = () => {
-    if (debounceTimer) clearTimeout(debounceTimer);
     clearInterval(idleCheckInterval);
-    watcher?.close();
+    monitor.stop();
     indexer.close();
   };
 

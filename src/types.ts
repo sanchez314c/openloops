@@ -91,6 +91,32 @@ export interface IndexerProgress {
   lastUpdated: string | null;
 }
 
+/** Nudge daemon configuration. */
+export interface NudgeConfig {
+  /** Whether nudge daemon is enabled. Default true. */
+  enabled: boolean;
+  /** Minutes an urgent loop must be idle before a nudge fires. Default 20. */
+  urgentIdleThresholdMinutes: number;
+  /** Minutes after any nudge interaction before the same loop can nudge again. Default 45. */
+  cooldownMinutes: number;
+  /** Minimum minutes between any two nudge fires globally. Default 10. */
+  globalMinIntervalMinutes: number;
+  /** Maximum nudges visible at once. Default 1. */
+  maxVisibleNudges: number;
+  /** Do-not-disturb mode — suppresses all nudges. Default false. */
+  doNotDisturb: boolean;
+}
+
+/** Default nudge configuration. */
+export const DEFAULT_NUDGE_CONFIG: NudgeConfig = {
+  enabled: true,
+  urgentIdleThresholdMinutes: 20,
+  cooldownMinutes: 45,
+  globalMinIntervalMinutes: 10,
+  maxVisibleNudges: 1,
+  doNotDisturb: false,
+};
+
 /** Configuration for OpenLoops. */
 export interface LoopsConfig {
   /** Minutes of inactivity before a session is considered dead. Default 15. */
@@ -101,6 +127,8 @@ export interface LoopsConfig {
   idleThresholdMinutes: number;
   /** Maximum length for goal seed text. */
   goalSeedMaxLength: number;
+  /** Nudge daemon configuration. */
+  nudge: NudgeConfig;
   /** Paths to session stores (overrides for testing). */
   storePaths?: {
     claude?: string;
@@ -116,6 +144,7 @@ export const DEFAULT_CONFIG: LoopsConfig = {
   livenessThresholdMinutes: 15,
   idleThresholdMinutes: 5,
   goalSeedMaxLength: 500,
+  nudge: { ...DEFAULT_NUDGE_CONFIG },
 };
 
 /** Valid loop state values for triage. */
@@ -129,4 +158,59 @@ export interface LoopState {
   updatedAt: string;
   snoozeUntil: string | null;
   notes: string | null;
+}
+
+/** User's response to a nudge. */
+export type NudgeDecision = 'park' | 'switch' | 'snooze' | 'dismissed';
+
+/** A fired nudge record. */
+export interface NudgeRecord {
+  id: number;
+  tool: AgentTool;
+  sessionId: string;
+  firedAt: string;
+  decision: NudgeDecision | null;
+  decidedAt: string | null;
+  handoffNote: string | null;
+}
+
+/** A nudge request from the evaluator. */
+export interface NudgeRequest {
+  /** The urgent loop that has been idle. */
+  urgentLoop: {
+    tool: AgentTool;
+    sessionId: string;
+    projectSlug: string;
+    goalSeed: string | null;
+    idleMinutes: number;
+  };
+  /** Where the user is currently active (if detectable). */
+  activeSession: {
+    tool: AgentTool;
+    sessionId: string;
+    projectSlug: string;
+    goalSeed: string | null;
+  } | null;
+  /** Reason for firing. */
+  reason: string;
+}
+
+/** Result of nudge evaluation. */
+export interface NudgeEvalResult {
+  /** Whether to fire a nudge. */
+  shouldFire: boolean;
+  /** If shouldFire, the nudge request. */
+  nudge: NudgeRequest | null;
+  /** Reason for decision. */
+  reason: string;
+}
+
+/** Activity event from the SessionActivityMonitor. */
+export interface ActivityEvent {
+  type: 'session-active' | 'session-idle' | 'activity-shifted';
+  tool: AgentTool;
+  sessionId: string;
+  /** For activity-shifted: the previously active session. */
+  previousSession?: { tool: AgentTool; sessionId: string };
+  timestamp: string;
 }

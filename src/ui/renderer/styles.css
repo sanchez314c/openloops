@@ -1012,3 +1012,151 @@ button, input, select, a, .nav-item, .action-btn, .preset-btn, .toggle-automated
     pointer-events: none;
     z-index: 1;
 }
+
+/* ── Nudge Banner ─────────────────────────────────────────────── */
+.nudge-banner {
+    position: fixed;
+    top: 48px; /* below title bar */
+    left: 16px;
+    right: 16px;
+    z-index: 100;
+    background: linear-gradient(135deg, rgba(20,184,166,0.15), rgba(20,184,166,0.05));
+    border: 1px solid rgba(20,184,166,0.3);
+    border-radius: 10px;
+    backdrop-filter: blur(20px);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.4), 0 0 0 1px rgba(20,184,166,0.15);
+    animation: nudgeSlideIn 0.3s ease-out;
+}
+
+@keyframes nudgeSlideIn {
+    from { transform: translateY(-20px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+}
+
+.nudge-banner-content {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+}
+
+.nudge-banner-icon {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent-teal-dim);
+    border-radius: 8px;
+    color: var(--accent-teal);
+}
+
+.nudge-banner-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.nudge-banner-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent-teal);
+    margin-bottom: 2px;
+}
+
+.nudge-banner-desc {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.nudge-banner-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.nudge-action-btn {
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.nudge-action-btn:hover {
+    background: var(--bg-card-hover);
+}
+
+.nudge-action-btn.park {
+    background: rgba(20,184,166,0.1);
+    border-color: rgba(20,184,166,0.3);
+    color: var(--accent-teal);
+}
+
+.nudge-action-btn.park:hover {
+    background: rgba(20,184,166,0.2);
+}
+
+.nudge-action-btn.switch {
+    background: rgba(139,92,246,0.1);
+    border-color: rgba(139,92,246,0.3);
+    color: var(--accent-purple);
+}
+
+.nudge-action-btn.switch:hover {
+    background: rgba(139,92,246,0.2);
+}
+
+.nudge-action-btn.snooze {
+    background: rgba(6,182,212,0.1);
+    border-color: rgba(6,182,212,0.3);
+    color: var(--accent-blue);
+}
+
+.nudge-action-btn.snooze:hover {
+    background: rgba(6,182,212,0.2);
+}
+
+.nudge-action-btn.dismiss {
+    padding: 6px 8px;
+    font-size: 16px;
+    line-height: 1;
+    color: var(--text-muted);
+    border-color: transparent;
+    background: transparent;
+}
+
+.nudge-action-btn.dismiss:hover {
+    color: var(--text-primary);
+}
+
+.nudge-snooze-picker {
+    display: flex;
+    gap: 6px;
+    padding: 0 16px 12px;
+    justify-content: flex-end;
+}
+
+.nudge-snooze-option {
+    padding: 4px 10px;
+    font-size: 11px;
+    border-radius: 4px;
+    border: 1px solid var(--glass-border);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.nudge-snooze-option:hover {
+    background: rgba(6,182,212,0.15);
+    color: var(--accent-blue);
+    border-color: rgba(6,182,212,0.3);
+}

@@ -5,20 +5,25 @@
  * background indexer loop. All engine access is mediated here.
  */
 
-import { app, BrowserWindow, ipcMain, Tray, Menu, shell, nativeImage } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, shell, nativeImage, Notification } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
-import type { LoopsConfig, DateRangeQuery, AgentTool, LoopStateValue } from '../types.js';
+import type { LoopsConfig, DateRangeQuery, AgentTool, LoopStateValue, NudgeDecision, NudgeConfig, NudgeRequest } from '../types.js';
 import { resolveConfig } from '../config.js';
+import { loadNudgeConfig } from '../config.js';
 import { Indexer, type IndexerCallback } from '../engine/indexer.js';
 import { querySessions, getSession, getSessionCount, getSessionCountByTool } from '../engine/query.js';
 import { detectOrphans } from '../engine/orphan.js';
 import { getAllAdapters } from '../adapters/index.js';
-import { getLoopState, setLoopState, getLoopStatesBulk } from '../engine/loop-state.js';
+import { getLoopState, setLoopState, getLoopStates, getLoopStatesBulk } from '../engine/loop-state.js';
+import { insertNudge, resolveNudge, getLastNudgeForSession, getLastNudgeGlobal, getNudgeHistory, getPendingNudgeCount } from '../engine/schema.js';
 import { generateBrief } from '../engine/brief.js';
 import { classifySessions, loadClassifierConfig } from '../engine/classifier.js';
 import type { ClassifierConfig } from '../engine/classifier.js';
+import { evaluateNudge, generateHandoffNote } from '../engine/nudge-evaluator.js';
+import type { EvalLoop, ActivityLocus, EvalState } from '../engine/nudge-evaluator.js';
+import { SessionActivityMonitor } from '../engine/activity-monitor.js';
 import { IPC_CHANNELS } from './ipc-channels.js';
 
 // ESM __dirname equivalent
@@ -55,6 +60,20 @@ function assertDateRange(v: unknown): asserts v is DateRangeQuery {
   }
 }
 
+const VALID_NUDGE_DECISIONS = new Set<string>(['park', 'switch', 'snooze', 'dismissed']);
+
+function assertNudgeDecision(v: unknown): asserts v is NudgeDecision {
+  if (typeof v !== 'string' || !VALID_NUDGE_DECISIONS.has(v)) {
+    throw new Error(`Invalid nudge decision: ${String(v).slice(0, 50)}`);
+  }
+}
+
+function assertPositiveInt(v: unknown, name: string): asserts v is number {
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) {
+    throw new Error(`Invalid ${name}: must be a positive integer`);
+  }
+}
+
 /** Allowed app origin for sender verification. */
 function getAppOrigin(): string {
   return 'file://';
@@ -85,9 +104,13 @@ let indexer: Indexer | null = null;
 let db: Database.Database | null = null;
 let config: LoopsConfig;
 let reindexInterval: ReturnType<typeof setInterval> | null = null;
+let nudgeInterval: ReturnType<typeof setInterval> | null = null;
 let openLoopCount = 0;
 let isQuitting = false;
 let classifierConfig: ClassifierConfig;
+let activityMonitor: SessionActivityMonitor | null = null;
+let nudgeConfig: NudgeConfig;
+let activeNudgeId: number | null = null;
 
 // ------------------------------------------------------------------
 // Single instance lock
@@ -151,6 +174,19 @@ function buildTrayContextMenu(): Menu {
           mainWindow.show();
           mainWindow.focus();
         }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: nudgeConfig?.doNotDisturb ? 'Disable Do Not Disturb' : 'Do Not Disturb',
+      type: 'checkbox',
+      checked: nudgeConfig?.doNotDisturb ?? false,
+      click: () => {
+        if (nudgeConfig) {
+          nudgeConfig.doNotDisturb = !nudgeConfig.doNotDisturb;
+          config.nudge = nudgeConfig;
+        }
+        tray?.setContextMenu(buildTrayContextMenu());
       },
     },
     { type: 'separator' },
@@ -315,6 +351,147 @@ function startBackgroundIndexer(): void {
       console.error('[OpenLoops] Periodic indexing failed:', err);
     });
   }, 60_000);
+}
+
+// ------------------------------------------------------------------
+// Nudge daemon
+// ------------------------------------------------------------------
+function buildNudgeEvalState(): EvalState | null {
+  if (!db) return null;
+
+  // Get all urgent loops
+  const urgentStates = getLoopStates(db, ['urgent']);
+  const urgentLoops: EvalLoop[] = [];
+
+  for (const state of urgentStates) {
+    const session = getSession(db, state.tool, state.sessionId, config);
+    if (!session) continue;
+
+    const idleMs = Date.now() - new Date(session.lastActivity).getTime();
+    urgentLoops.push({
+      tool: state.tool,
+      sessionId: state.sessionId,
+      projectSlug: session.projectSlug,
+      goalSeed: session.goalSeed,
+      idleMinutes: idleMs / 60_000,
+    });
+  }
+
+  // Get activity locus from monitor
+  let activityLocus: ActivityLocus | null = null;
+  const activeInfo = activityMonitor?.getCurrentActive();
+  if (activeInfo) {
+    const activeSession = getSession(db, activeInfo.tool, activeInfo.sessionId, config);
+    if (activeSession) {
+      activityLocus = {
+        tool: activeSession.tool,
+        sessionId: activeSession.sessionId,
+        projectSlug: activeSession.projectSlug,
+        goalSeed: activeSession.goalSeed,
+      };
+    }
+  }
+
+  // Get nudge history for cooldown checks
+  const lastNudgePerSession = new Map<string, import('../types.js').NudgeRecord>();
+  for (const loop of urgentLoops) {
+    const last = getLastNudgeForSession(db, loop.tool, loop.sessionId);
+    if (last) {
+      lastNudgePerSession.set(`${loop.tool}:${loop.sessionId}`, last);
+    }
+  }
+
+  const lastNudgeGlobal = getLastNudgeGlobal(db);
+  const pendingNudgeCount = getPendingNudgeCount(db);
+
+  return {
+    urgentLoops,
+    activityLocus,
+    lastNudgePerSession,
+    lastNudgeGlobal,
+    pendingNudgeCount,
+    now: new Date().toISOString(),
+  };
+}
+
+function fireNudge(nudgeRequest: NudgeRequest): void {
+  if (!db || !mainWindow) return;
+
+  // Record in DB
+  const nudgeId = insertNudge(db, nudgeRequest.urgentLoop.tool, nudgeRequest.urgentLoop.sessionId);
+  activeNudgeId = nudgeId;
+
+  const payload = { id: nudgeId, request: nudgeRequest };
+
+  // Send to renderer
+  if (!mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(IPC_CHANNELS.NUDGE_FIRE, payload);
+  }
+
+  // Native notification (click focuses board)
+  if (Notification.isSupported()) {
+    const notif = new Notification({
+      title: 'OpenLoops Drift Nudge',
+      body: `"${nudgeRequest.urgentLoop.projectSlug}" has been idle for ${Math.round(nudgeRequest.urgentLoop.idleMinutes)}m`,
+      silent: false,
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    notif.show();
+  }
+}
+
+function runNudgeEvaluation(): void {
+  if (!nudgeConfig || !db) return;
+
+  const state = buildNudgeEvalState();
+  if (!state) return;
+
+  const result = evaluateNudge(nudgeConfig, state);
+
+  if (result.shouldFire && result.nudge) {
+    fireNudge(result.nudge);
+  }
+}
+
+function startNudgeDaemon(): void {
+  const adapters = getAllAdapters();
+  nudgeConfig = loadNudgeConfig();
+  config.nudge = nudgeConfig;
+
+  // Start activity monitor
+  activityMonitor = new SessionActivityMonitor({
+    adapters,
+    config,
+    debounceMs: 500,
+    idleThresholdMs: 120_000,
+    idleCheckIntervalMs: 30_000,
+  });
+  activityMonitor.start().catch((err) => {
+    console.error('[OpenLoops] Activity monitor start failed:', err);
+  });
+
+  // Evaluate nudges every 60 seconds
+  nudgeInterval = setInterval(() => {
+    try {
+      runNudgeEvaluation();
+    } catch (err) {
+      console.error('[OpenLoops] Nudge evaluation failed:', err);
+    }
+  }, 60_000);
+
+  // Also evaluate on activity-shifted events
+  activityMonitor.on('activity-shifted', () => {
+    try {
+      runNudgeEvaluation();
+    } catch (err) {
+      console.error('[OpenLoops] Nudge evaluation on activity shift failed:', err);
+    }
+  });
 }
 
 // ------------------------------------------------------------------
@@ -529,6 +706,104 @@ function wireIpcHandlers(): void {
     }
   });
 
+  // Nudge: respond to a nudge
+  ipcMain.handle(IPC_CHANNELS.NUDGE_RESPOND, async (event, nudgeId: number, decision: string, snoozeDurationMinutes?: number) => {
+    verifySender(event);
+    if (!db) throw new Error('Database not initialized');
+    assertPositiveInt(nudgeId, 'nudgeId');
+    assertNudgeDecision(decision);
+
+    try {
+      // Handle the different decisions
+      if (decision === 'park') {
+        // Generate handoff note for the active session
+        const activeInfo = activityMonitor?.getCurrentActive();
+        let activeSession: { projectSlug: string; goalSeed: string | null } | null = null;
+        if (activeInfo) {
+          const sess = getSession(db, activeInfo.tool, activeInfo.sessionId, config);
+          if (sess) {
+            activeSession = { projectSlug: sess.projectSlug, goalSeed: sess.goalSeed };
+          }
+        }
+        const handoffNote = generateHandoffNote(activeSession);
+
+        // Park the active tangent (write note to current tangent's loop state)
+        if (activeInfo) {
+          setLoopState(db, activeInfo.tool, activeInfo.sessionId, 'parked', undefined, handoffNote);
+        }
+
+        resolveNudge(db, nudgeId, 'park', handoffNote);
+      } else if (decision === 'switch') {
+        // The active tangent becomes urgent, old urgent gets parked
+        const activeInfo = activityMonitor?.getCurrentActive();
+        if (activeInfo) {
+          setLoopState(db, activeInfo.tool, activeInfo.sessionId, 'urgent');
+        }
+
+        // Find the urgent loop from the nudge and park it (it was already urgent, now re-stack)
+        // The nudge record has the loop info; look up from history
+        const history = getNudgeHistory(db, 1);
+        if (history.length > 0) {
+          const nudgeRecord = history[0];
+          if (nudgeRecord && nudgeRecord.id === nudgeId) {
+            // The originally urgent loop stays urgent (user chose to switch to tangent)
+            // Actually: "Switch" means the tangent becomes priority, old urgent gets parked
+            setLoopState(db, nudgeRecord.tool, nudgeRecord.sessionId, 'parked');
+          }
+        }
+
+        resolveNudge(db, nudgeId, 'switch');
+      } else if (decision === 'snooze') {
+        const minutes = snoozeDurationMinutes ?? nudgeConfig.cooldownMinutes;
+        const snoozeUntil = new Date(Date.now() + minutes * 60_000).toISOString();
+        resolveNudge(db, nudgeId, 'snooze');
+
+        // The nudge itself is resolved; cooldown handles suppression
+        // But also snooze the loop state if not already snoozed
+        const history = getNudgeHistory(db, 1);
+        if (history.length > 0 && history[0]?.id === nudgeId) {
+          // Don't change loop state -- it stays urgent, nudges just pause via cooldown
+        }
+      } else if (decision === 'dismissed') {
+        resolveNudge(db, nudgeId, 'dismissed');
+      }
+
+      activeNudgeId = null;
+    } catch (err) {
+      console.error('[OpenLoops] nudge respond failed:', err);
+      throw err;
+    }
+  });
+
+  // Nudge: DND toggle
+  ipcMain.handle(IPC_CHANNELS.NUDGE_DND_TOGGLE, async (event) => {
+    verifySender(event);
+    nudgeConfig.doNotDisturb = !nudgeConfig.doNotDisturb;
+    config.nudge = nudgeConfig;
+    tray?.setContextMenu(buildTrayContextMenu());
+    return nudgeConfig.doNotDisturb;
+  });
+
+  // Nudge: DND get
+  ipcMain.handle(IPC_CHANNELS.NUDGE_DND_GET, async (event) => {
+    verifySender(event);
+    return nudgeConfig?.doNotDisturb ?? false;
+  });
+
+  // Nudge: config get
+  ipcMain.handle(IPC_CHANNELS.NUDGE_CONFIG_GET, async (event) => {
+    verifySender(event);
+    return nudgeConfig ?? config.nudge;
+  });
+
+  // Nudge: history
+  ipcMain.handle(IPC_CHANNELS.NUDGE_HISTORY, async (event, limit?: number) => {
+    verifySender(event);
+    if (!db) throw new Error('Database not initialized');
+    const maxEntries = (typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0) ? Math.min(limit, 500) : 100;
+    return getNudgeHistory(db, maxEntries);
+  });
+
   // Classifier: split sessions -- wired to user config (Finding 5)
   ipcMain.handle(IPC_CHANNELS.CLASSIFIER_SPLIT, async (event, range: DateRangeQuery) => {
     verifySender(event);
@@ -564,6 +839,7 @@ app.whenReady().then(() => {
       createWindow();
       setupTray();
       startBackgroundIndexer();
+      startNudgeDaemon();
     } catch (err) {
       console.error('[OpenLoops] Initialization failed:', err);
     }
@@ -588,6 +864,14 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  if (nudgeInterval) {
+    clearInterval(nudgeInterval);
+    nudgeInterval = null;
+  }
+  if (activityMonitor) {
+    activityMonitor.stop();
+    activityMonitor = null;
+  }
   if (reindexInterval) {
     clearInterval(reindexInterval);
     reindexInterval = null;

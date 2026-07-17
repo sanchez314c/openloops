@@ -4,9 +4,9 @@ Mission control for agentic coding. Local, read-only observer for CLI-agent sess
 
 ## Status
 
-Phase 2: Electron board UI on top of the phase-1 engine. Scans local transcripts, shows live sessions and orphaned loops in a Neo-Noir Glass Monitor dashboard with date-range filtering, loop lifecycle actions, and resumption briefs.
+Phase 3: Drift-nudge daemon -- the feature that makes OpenLoops an active copilot instead of a dashboard. Watches where your activity is happening and nudges you when an urgent-marked loop sits idle too long.
 
-Phase 1 CLI (`loops scan`, `loops watch`) still works unchanged.
+Phase 2 board UI and Phase 1 CLI (`loops scan`, `loops watch`) work unchanged.
 
 ## What it does
 
@@ -48,6 +48,9 @@ Opens the Electron board with:
 - Loop lifecycle actions (mark urgent, park, snooze, dismiss, resolve)
 - Resumption briefs with copy-to-clipboard resume commands per tool
 - Automated session classifier (heartbeat/cron/forge patterns hidden behind toggle)
+- **Drift-nudge daemon**: marks loops urgent, watches where activity is, fires a gentle interrupt when an urgent loop sits idle. Three-way fork: Park (auto-handoff note on tangent), Switch (re-stack priorities), Snooze (configurable duration)
+- Native OS notification on nudge (click focuses board)
+- Do-not-disturb toggle in system tray
 - System tray icon with open-loop badge count
 
 ### CLI
@@ -81,7 +84,10 @@ npx loops watch
 - **Loop state** -- persistent triage lifecycle (urgent/parked/snoozed/resolved/dismissed)
 - **Classifier** -- heuristic automated-session detection (configurable patterns)
 - **Brief generator** -- mechanical resumption briefs with per-tool resume commands
-- **Electron UI** -- frameless transparent board, typed IPC, contextIsolation
+- **Activity monitor** -- event-emitting watcher service tracking which session is active
+- **Nudge evaluator** -- pure-function decision engine (urgent+idle+activity-elsewhere, cooldowns, rate limits, DND)
+- **Nudge persistence** -- nudge history table for cooldown survival across restarts and future analytics
+- **Electron UI** -- frameless transparent board, typed IPC, contextIsolation, nudge banner
 - **Read-only guarantee** -- structurally enforced; session stores are never written to
 
 ## Configuration
@@ -97,6 +103,21 @@ Automated classifier patterns can be customized at `~/.config/openloops/classifi
 ```
 
 User patterns are appended to the 8 built-in defaults.
+
+Nudge thresholds can be customized at `~/.config/openloops/nudge.json`:
+
+```json
+{
+  "urgentIdleThresholdMinutes": 20,
+  "cooldownMinutes": 45,
+  "globalMinIntervalMinutes": 10,
+  "maxVisibleNudges": 1,
+  "enabled": true,
+  "doNotDisturb": false
+}
+```
+
+All fields optional -- missing fields use the defaults shown above. DND can also be toggled from the system tray.
 
 ## Dependencies
 

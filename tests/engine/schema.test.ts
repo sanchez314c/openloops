@@ -54,7 +54,7 @@ describe('openDatabase', () => {
       .get() as { value: string } | undefined;
 
     expect(row).toBeDefined();
-    expect(row!.value).toBe('3');
+    expect(row!.value).toBe('4');
   });
 
   it('is idempotent (calling twice does not error)', () => {
@@ -356,6 +356,6 @@ describe('composite PK (tool, session_id) — Finding #10', () => {
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string } | undefined;
     expect(row).toBeDefined();
-    expect(row!.value).toBe('3');
+    expect(row!.value).toBe('4');
   });
 });

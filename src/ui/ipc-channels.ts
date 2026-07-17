@@ -32,8 +32,16 @@ export const IPC_CHANNELS = {
   // Classifier
   CLASSIFIER_SPLIT: 'classifier:split',
 
+  // Nudge daemon
+  NUDGE_RESPOND: 'nudge:respond',
+  NUDGE_DND_TOGGLE: 'nudge:dnd-toggle',
+  NUDGE_DND_GET: 'nudge:dnd-get',
+  NUDGE_CONFIG_GET: 'nudge:config-get',
+  NUDGE_HISTORY: 'nudge:history',
+
   // Events (main -> renderer)
   INDEXER_EVENT: 'indexer:event',
+  NUDGE_FIRE: 'nudge:fire',
 } as const;
 
 /** Union of all channel name values. */

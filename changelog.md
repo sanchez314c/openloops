@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.3.0 (2026-07-17)
+
+### Added (Phase 3 -- Drift-Nudge Daemon)
+
+**Nudge Engine (pure logic, 100% coverage):**
+- `NudgeEvaluator`: pure-function decision engine with 7 priority rules (DND, disabled, no-urgent, max-visible, global rate limit, per-session cooldown, activity-elsewhere). Table-testable, zero side effects.
+- `generateHandoffNote`: mechanical tangent summary for Park action
+
+**SessionActivityMonitor (engine service):**
+- EventEmitter wrapping chokidar file watching: `session-active`, `session-idle`, `activity-shifted` events
+- File-append driven, debounced per-session, read-only guarantee (structurally tested)
+- Used by both CLI watch and Electron main process (one implementation, two consumers)
+- Identifies Claude (UUID JSONL), Codex (sharded JSONL), opencode (DB) sessions from file paths
+
+**Nudge Persistence (schema v4):**
+- `nudge_history` table: id, tool, session_id, fired_at, decision, decided_at, handoff_note
+- Additive migration from v3 to v4 (preserves loop_states and all existing data)
+- v2-to-v4 path tested (both loop_states and nudge_history created)
+- Full CRUD: insertNudge, resolveNudge, getLastNudgeForSession, getLastNudgeGlobal, getNudgeHistory, getPendingNudgeCount
+- Indexed on fired_at and (tool, session_id) for cooldown queries
+
+**Delivery (UI):**
+- In-app nudge banner with three fork buttons: Park, Switch, Snooze (duration picker: 15m/30m/1h/4h)
+- Native Electron Notification (click focuses board window)
+- Park action: generates handoff note, stores on tangent's loop_states.notes, resolves nudge
+- Switch action: tangent becomes urgent, old urgent gets parked
+- Snooze action: resolves nudge, cooldown handles suppression
+- Dismiss button closes nudge without state change
+- Neo-Noir Glass Monitor styled banner with slide-in animation
+
+**Configuration:**
+- `NudgeConfig` type: enabled, urgentIdleThresholdMinutes (20), cooldownMinutes (45), globalMinIntervalMinutes (10), maxVisibleNudges (1), doNotDisturb (false)
+- User config at `~/.config/openloops/nudge.json`, merged with defaults
+- DND toggle in system tray context menu
+- Hot-readable via IPC (nudge:config-get, nudge:dnd-toggle, nudge:dnd-get)
+
+**IPC (6 new channels, all hardened):**
+- `nudge:fire` (main->renderer push), `nudge:respond` (renderer->main), `nudge:dnd-toggle`, `nudge:dnd-get`, `nudge:config-get`, `nudge:history`
+- Sender verification, typed assertion helpers (assertNudgeDecision, assertPositiveInt), history limit cap
+
+### Changed
+- Schema version 3 -> 4 (additive, non-breaking)
+- `watch.ts` refactored to consume SessionActivityMonitor (shared service)
+- Config `LoopsConfig` extended with `nudge: NudgeConfig` sub-object (deep merge in resolveConfig)
+- Version bumped to 0.3.0
+
+### Tests
+- 101 new tests (443 total, all passing)
+- nudge-evaluator.test.ts: 25 tests (all 7 rules + multi-loop priority + config boundaries + handoff note)
+- nudge-persistence.test.ts: 27 tests (CRUD, migration v3->v4, v2->v4, CHECK constraints, NudgeRecord shape)
+- activity-monitor.test.ts: 15 tests (identification, activity-shifted, debounce, idle, stop, read-only, cross-tool)
+- p3-nudge.test.ts: 34 tests (IPC channels, source verification, type exports, config loading, escaping discipline)
+- Coverage: 92.05% stmts, 86.89% branches, 96.69% functions
+
 ## 0.2.1 (2026-07-17)
 
 ### Fixed (Phase 2 Fix Round -- 12 merged findings from GLM 5.2 + GPT 5.5 blind audits)

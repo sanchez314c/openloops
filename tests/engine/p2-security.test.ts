@@ -533,7 +533,7 @@ describe('Finding 8: schema version guard (GPT#8)', () => {
     futureDb.exec(`
       CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
-    futureDb.prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4')").run();
+    futureDb.prepare("INSERT INTO schema_meta (key, value) VALUES ('schema_version', '5')").run();
     futureDb.close();
 
     expect(() => openDatabase({ ...DEFAULT_CONFIG, dbPath })).toThrow(/newer than supported/);
@@ -597,7 +597,7 @@ describe('Finding 8: schema version guard (GPT#8)', () => {
 
     const migrated = openDatabase({ ...DEFAULT_CONFIG, dbPath });
     const ver = migrated.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string };
-    expect(ver.value).toBe('3');
+    expect(ver.value).toBe('4');
 
     const row = migrated.prepare('SELECT goal_seed, message_count FROM sessions WHERE session_id = ?').get('s1') as { goal_seed: string; message_count: number };
     expect(row.goal_seed).toBe('Preserved goal');

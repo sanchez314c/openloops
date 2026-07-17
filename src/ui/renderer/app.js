@@ -18,6 +18,7 @@ let expandedCardId = null;
 let briefCache = {};
 let indexerProgress = null;
 let sliderDaysBack = 0;
+let activeNudge = null; // { id, request }
 
 // ── Initialization ─────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
@@ -26,6 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
     wirePresetButtons();
     wireDateSlider();
     wireAutomatedToggle();
+    wireNudgeBanner();
 
     // Start initial data load
     loadData();
@@ -40,6 +42,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     loadData();
                 }
             }
+        });
+    }
+
+    // Listen for nudge events from main process
+    if (window.openloops && window.openloops.onNudgeFire) {
+        window.openloops.onNudgeFire((nudge) => {
+            showNudgeBanner(nudge);
         });
     }
 
@@ -720,6 +729,82 @@ function escapeAttr(s) {
     if (s == null) return '';
     return String(s).replace(/[&<>"'`=/]/g, c =>
         ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;','=':'&#61;','/':'&#47;'}[c]));
+}
+
+// ── Nudge Banner ──────────────────────────────────────────────
+function wireNudgeBanner() {
+    const parkBtn = document.getElementById('nudgeParkBtn');
+    const switchBtn = document.getElementById('nudgeSwitchBtn');
+    const snoozeBtn = document.getElementById('nudgeSnoozeBtn');
+    const dismissBtn = document.getElementById('nudgeDismissBtn');
+
+    parkBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        respondToNudge('park');
+    });
+
+    switchBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        respondToNudge('switch');
+    });
+
+    snoozeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const picker = document.getElementById('nudgeSnoozePicker');
+        picker.style.display = picker.style.display === 'none' ? 'flex' : 'none';
+    });
+
+    dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        respondToNudge('dismissed');
+    });
+
+    // Snooze duration options
+    document.querySelectorAll('.nudge-snooze-option').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const minutes = parseInt(btn.dataset.minutes);
+            respondToNudge('snooze', minutes);
+        });
+    });
+}
+
+function showNudgeBanner(nudge) {
+    activeNudge = nudge;
+    const banner = document.getElementById('nudgeBanner');
+    const title = document.getElementById('nudgeBannerTitle');
+    const desc = document.getElementById('nudgeBannerDesc');
+    const snoozePicker = document.getElementById('nudgeSnoozePicker');
+
+    const loop = nudge.request.urgentLoop;
+    title.textContent = 'Drift Nudge: ' + escapeHtml(loop.projectSlug);
+    desc.textContent = escapeHtml(loop.projectSlug) + ' has been idle for ' +
+        Math.round(loop.idleMinutes) + 'm' +
+        (nudge.request.activeSession
+            ? ' while you work on ' + escapeHtml(nudge.request.activeSession.projectSlug)
+            : '');
+
+    snoozePicker.style.display = 'none';
+    banner.style.display = 'block';
+}
+
+function hideNudgeBanner() {
+    const banner = document.getElementById('nudgeBanner');
+    banner.style.display = 'none';
+    activeNudge = null;
+}
+
+async function respondToNudge(decision, snoozeDurationMinutes) {
+    if (!activeNudge || !window.openloops) return;
+
+    try {
+        await window.openloops.respondToNudge(activeNudge.id, decision, snoozeDurationMinutes);
+        hideNudgeBanner();
+        // Refresh data to reflect state changes
+        loadData();
+    } catch (err) {
+        console.error('Failed to respond to nudge:', err);
+    }
 }
 
 /**

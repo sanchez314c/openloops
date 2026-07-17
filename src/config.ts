@@ -6,8 +6,8 @@
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { mkdirSync, readFileSync } from 'node:fs';
-import type { LoopsConfig } from './types.js';
-import { DEFAULT_CONFIG } from './types.js';
+import type { LoopsConfig, NudgeConfig } from './types.js';
+import { DEFAULT_CONFIG, DEFAULT_NUDGE_CONFIG } from './types.js';
 
 /** Get XDG data directory, creating it if needed. */
 export function getDataDir(): string {
@@ -33,9 +33,10 @@ export function getStorePaths(config?: LoopsConfig) {
   };
 }
 
-/** Merge partial config with defaults. */
+/** Merge partial config with defaults, deeply merging nudge sub-config. */
 export function resolveConfig(partial?: Partial<LoopsConfig>): LoopsConfig {
-  return { ...DEFAULT_CONFIG, ...partial };
+  const nudge: NudgeConfig = { ...DEFAULT_NUDGE_CONFIG, ...(partial?.nudge ?? {}) };
+  return { ...DEFAULT_CONFIG, ...partial, nudge };
 }
 
 /** Get XDG config directory. */
@@ -53,4 +54,11 @@ export function readConfigFile<T>(filename: string): T | null {
   } catch {
     return null;
   }
+}
+
+/** Load nudge config from XDG config dir, merging with defaults. */
+export function loadNudgeConfig(): NudgeConfig {
+  const userConfig = readConfigFile<Partial<NudgeConfig>>('nudge.json');
+  if (!userConfig) return { ...DEFAULT_NUDGE_CONFIG };
+  return { ...DEFAULT_NUDGE_CONFIG, ...userConfig };
 }

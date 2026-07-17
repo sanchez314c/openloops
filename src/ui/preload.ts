@@ -15,6 +15,10 @@ import type {
   IndexerProgress,
   LoopState,
   AgentTool,
+  NudgeRequest,
+  NudgeDecision,
+  NudgeRecord,
+  NudgeConfig,
 } from '../types.js';
 import type { ResumptionBrief } from '../engine/brief.js';
 import type { IndexerCallback } from '../engine/indexer.js';
@@ -47,8 +51,16 @@ export interface OpenLoopsApi {
   // Classifier
   classifySessions: (range: DateRangeQuery) => Promise<{ manual: Session[]; automated: Session[] }>;
 
+  // Nudge daemon
+  respondToNudge: (nudgeId: number, decision: NudgeDecision, snoozeDurationMinutes?: number) => Promise<void>;
+  toggleDnd: () => Promise<boolean>;
+  getDndState: () => Promise<boolean>;
+  getNudgeConfig: () => Promise<NudgeConfig>;
+  getNudgeHistory: (limit?: number) => Promise<NudgeRecord[]>;
+
   // Events (main -> renderer)
   onIndexerEvent: (callback: (event: Parameters<IndexerCallback>[0]) => void) => () => void;
+  onNudgeFire: (callback: (nudge: { id: number; request: NudgeRequest }) => void) => () => void;
 }
 
 const api: OpenLoopsApi = {
@@ -98,6 +110,22 @@ const api: OpenLoopsApi = {
   classifySessions: (range: DateRangeQuery) =>
     ipcRenderer.invoke(IPC_CHANNELS.CLASSIFIER_SPLIT, range),
 
+  // Nudge daemon
+  respondToNudge: (nudgeId: number, decision: NudgeDecision, snoozeDurationMinutes?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.NUDGE_RESPOND, nudgeId, decision, snoozeDurationMinutes),
+
+  toggleDnd: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.NUDGE_DND_TOGGLE),
+
+  getDndState: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.NUDGE_DND_GET),
+
+  getNudgeConfig: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.NUDGE_CONFIG_GET),
+
+  getNudgeHistory: (limit?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.NUDGE_HISTORY, limit),
+
   // Events — returns an unsubscribe function
   onIndexerEvent: (callback: (event: Parameters<IndexerCallback>[0]) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: Parameters<IndexerCallback>[0]) => {
@@ -106,6 +134,16 @@ const api: OpenLoopsApi = {
     ipcRenderer.on(IPC_CHANNELS.INDEXER_EVENT, handler);
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.INDEXER_EVENT, handler);
+    };
+  },
+
+  onNudgeFire: (callback: (nudge: { id: number; request: NudgeRequest }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: { id: number; request: NudgeRequest }) => {
+      callback(data);
+    };
+    ipcRenderer.on(IPC_CHANNELS.NUDGE_FIRE, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.NUDGE_FIRE, handler);
     };
   },
 };
