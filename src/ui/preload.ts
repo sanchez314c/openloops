@@ -19,6 +19,8 @@ import type {
   NudgeDecision,
   NudgeRecord,
   NudgeConfig,
+  AnalyzerConfig,
+  AnalyzerStatus,
 } from '../types.js';
 import type { ResumptionBrief } from '../engine/brief.js';
 import type { IndexerCallback } from '../engine/indexer.js';
@@ -57,6 +59,13 @@ export interface OpenLoopsApi {
   getDndState: () => Promise<boolean>;
   getNudgeConfig: () => Promise<NudgeConfig>;
   getNudgeHistory: (limit?: number) => Promise<NudgeRecord[]>;
+
+  // Analyzer
+  getAnalyzerStatus: () => Promise<AnalyzerStatus>;
+  runAnalyzer: (limit?: number) => Promise<number>;
+  getAnalyzerConfig: () => Promise<AnalyzerConfig>;
+  setAnalyzerConfig: (config: Partial<AnalyzerConfig>) => Promise<void>;
+  detectLocalRuntime: () => Promise<{ available: boolean; models: string[] }>;
 
   // Events (main -> renderer)
   onIndexerEvent: (callback: (event: Parameters<IndexerCallback>[0]) => void) => () => void;
@@ -125,6 +134,22 @@ const api: OpenLoopsApi = {
 
   getNudgeHistory: (limit?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.NUDGE_HISTORY, limit),
+
+  // Analyzer
+  getAnalyzerStatus: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.ANALYZER_STATUS),
+
+  runAnalyzer: (limit?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ANALYZER_RUN, limit),
+
+  getAnalyzerConfig: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.ANALYZER_CONFIG_GET),
+
+  setAnalyzerConfig: (config: Partial<AnalyzerConfig>) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ANALYZER_CONFIG_SET, config),
+
+  detectLocalRuntime: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.ANALYZER_DETECT_LOCAL),
 
   // Events — returns an unsubscribe function
   onIndexerEvent: (callback: (event: Parameters<IndexerCallback>[0]) => void) => {

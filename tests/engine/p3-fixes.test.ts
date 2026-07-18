@@ -856,7 +856,7 @@ describe('Schema v5 migration', () => {
 
   it('schema version is 5', () => {
     const row = db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string };
-    expect(row.value).toBe('5');
+    expect(row.value).toBe('6');
   });
 
   it('nudge_history has active_tool and active_session_id columns', () => {
@@ -940,7 +940,7 @@ describe('Schema v5 migration', () => {
 
     const migrated = openDatabase({ ...DEFAULT_CONFIG, dbPath: v4Path });
     const ver = migrated.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string };
-    expect(ver.value).toBe('5');
+    expect(ver.value).toBe('6');
 
     // Existing data preserved
     const nudge = migrated.prepare('SELECT * FROM nudge_history LIMIT 1').get() as any;

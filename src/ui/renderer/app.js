@@ -19,11 +19,13 @@ let briefCache = {};
 let indexerProgress = null;
 let sliderDaysBack = 0;
 let activeNudge = null; // { id, request }
+let analyzerStatus = null; // { analyzed, pending, failed, isRunning, provider, model }
 
 // ── Initialization ─────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
     wireWindowControls();
     wireAboutModal();
+    wireSettingsPanel();
     wirePresetButtons();
     wireDateSlider();
     wireAutomatedToggle();
@@ -382,6 +384,7 @@ function renderSessionCard(session, context, orphan) {
     const actionsHtml = renderActions(session, state);
     const orphanBadge = orphan ? renderOrphanBadge(orphan.reason) : '';
     const stateBadge = state && state.state !== 'open' ? renderStateBadge(state.state) : '';
+    const suggestResolve = renderSuggestResolve(session, state);
 
     return `
         <div class="session-card${liveClass}${stateClass}${expandedClass}" data-key="${escapeAttr(key)}" data-tool="${escapeAttr(session.tool)}" data-session-id="${escapeAttr(session.sessionId)}">
@@ -393,16 +396,37 @@ function renderSessionCard(session, context, orphan) {
                 ${orphanBadge}
                 <span class="session-age">${age}</span>
             </div>
-            ${session.goalSeed ? `<div class="goal-seed">${escapeHtml(truncate(session.goalSeed, 200))}</div>` : ''}
+            ${renderGoalDisplay(session)}
             ${todoHtml}
             <div class="session-meta">
                 <span class="meta-item">${session.messageCount} msgs</span>
                 <span class="meta-item">${escapeHtml(session.projectPath)}</span>
             </div>
+            ${suggestResolve}
             ${actionsHtml}
             <div class="detail-panel" id="detail-${escapeAttr(key.replace(':', '-'))}"></div>
         </div>
     `;
+}
+
+function renderGoalDisplay(session) {
+    var analysis = session.analysis;
+    if (analysis && !analysis.analysisFailed && analysis.refinedGoal) {
+        // Show refined goal with analyzed badge and tooltip of original seed
+        var tooltip = session.goalSeed ? 'title="' + escapeAttr('Original: ' + truncate(session.goalSeed, 120)) + '"' : '';
+        var verdictBadge = analysis.statusVerdict && analysis.statusVerdict !== 'open'
+            ? '<span class="verdict-badge ' + escapeAttr(analysis.statusVerdict) + '">' + escapeHtml(analysis.statusVerdict.replace('_', ' ')) + '</span>'
+            : '';
+        return '<div class="goal-seed analyzed" ' + tooltip + '>'
+            + '<span class="analyzed-badge" title="LLM-analyzed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>analyzed</span> '
+            + escapeHtml(truncate(analysis.refinedGoal, 200))
+            + verdictBadge
+            + '</div>';
+    }
+    if (session.goalSeed) {
+        return '<div class="goal-seed">' + escapeHtml(truncate(session.goalSeed, 200)) + '</div>';
+    }
+    return '';
 }
 
 function renderTodoSummary(session) {
@@ -434,6 +458,19 @@ function renderOrphanBadge(reason) {
         'no_todo_data': 'no-data',
     };
     return `<span class="orphan-reason ${classes[reason] || ''}">${labels[reason] || reason}</span>`;
+}
+
+function renderSuggestResolve(session, state) {
+    // Show suggest-resolve only when analyzer says resolved but loop state is not yet resolved
+    if (!session.analysis) return '';
+    if (session.analysis.analysisFailed) return '';
+    if (session.analysis.statusVerdict !== 'resolved') return '';
+    if (state && state.state === 'resolved') return '';
+    var key = session.tool + ':' + session.sessionId;
+    var eKey = escapeAttr(key);
+    return '<div class="suggest-resolve">LLM analysis suggests this loop is resolved (confidence: ' +
+        Math.round((session.analysis.confidence || 0) * 100) + '%) ' +
+        '<button class="action-btn resolve" data-action="resolved" data-key="' + eKey + '">Mark Resolved</button></div>';
 }
 
 function renderStateBadge(state) {
@@ -599,6 +636,20 @@ function renderBriefPanel(brief) {
             }
         }
         html += '</div></div>';
+    }
+
+    // Next steps (from analysis)
+    if (brief.nextSteps && brief.nextSteps.length > 0) {
+        html += '<div class="brief-section"><div class="brief-section-title">Next Steps</div><ol class="next-steps-list">';
+        for (var i = 0; i < brief.nextSteps.length; i++) {
+            html += '<li class="next-step-item">' + escapeHtml(brief.nextSteps[i]) + '</li>';
+        }
+        html += '</ol></div>';
+    }
+
+    // Tangent summary (from analysis)
+    if (brief.tangentSummary) {
+        html += '<div class="brief-section"><div class="brief-section-title">Tangent/Drift</div><div class="tangent-summary">' + escapeHtml(brief.tangentSummary) + '</div></div>';
     }
 
     // Session info
@@ -827,6 +878,121 @@ async function respondToNudge(decision, snoozeDurationMinutes) {
     } catch (err) {
         console.error('Failed to respond to nudge:', err);
         enableNudgeButtons(true);
+    }
+}
+
+// ── Settings Panel ────────────────────────────────────────────────
+function wireSettingsPanel() {
+    var overlay = document.getElementById('settingsOverlay');
+    var settingsBtn = document.getElementById('settings-btn');
+    var closeBtn = document.getElementById('settingsCloseBtn');
+    var runBtn = document.getElementById('settingsRunAnalyzer');
+    var routingSelect = document.getElementById('settingsRoutingPolicy');
+    var cloudToggle = document.getElementById('settingsCloudToggle');
+
+    settingsBtn.addEventListener('click', function() {
+        overlay.classList.add('active');
+        loadSettingsData();
+    });
+    closeBtn.addEventListener('click', function() { overlay.classList.remove('active'); });
+    overlay.addEventListener('click', function(e) {
+        if (e.target === overlay) overlay.classList.remove('active');
+    });
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && overlay.classList.contains('active')) {
+            overlay.classList.remove('active');
+        }
+    });
+
+    runBtn.addEventListener('click', function() {
+        runBtn.disabled = true;
+        runBtn.textContent = 'Running...';
+        if (window.openloops && window.openloops.runAnalyzer) {
+            window.openloops.runAnalyzer(10).then(function(count) {
+                runBtn.textContent = 'Analyzed ' + count + ' sessions';
+                loadSettingsData();
+                loadData(); // Refresh board
+                setTimeout(function() { runBtn.disabled = false; runBtn.textContent = 'Run Analyzer Now'; }, 3000);
+            }).catch(function(err) {
+                runBtn.textContent = 'Error: ' + String(err).slice(0, 40);
+                setTimeout(function() { runBtn.disabled = false; runBtn.textContent = 'Run Analyzer Now'; }, 3000);
+            });
+        }
+    });
+
+    routingSelect.addEventListener('change', function() {
+        if (window.openloops && window.openloops.setAnalyzerConfig) {
+            window.openloops.setAnalyzerConfig({ routingPolicy: routingSelect.value });
+        }
+    });
+
+    cloudToggle.addEventListener('click', function() {
+        cloudToggle.classList.toggle('on');
+        if (window.openloops && window.openloops.setAnalyzerConfig) {
+            window.openloops.setAnalyzerConfig({
+                cloud: { enabled: cloudToggle.classList.contains('on') }
+            });
+        }
+    });
+}
+
+async function loadSettingsData() {
+    if (!window.openloops) return;
+
+    try {
+        // Detect local runtime
+        if (window.openloops.detectLocalRuntime) {
+            var runtime = await window.openloops.detectLocalRuntime();
+            var statusEl = document.getElementById('settingsLocalStatus');
+            var modelPicker = document.getElementById('settingsModelPicker');
+
+            if (runtime.available) {
+                statusEl.textContent = 'Running';
+                statusEl.className = 'settings-value available';
+                // Populate model picker
+                modelPicker.innerHTML = '<option value="">Auto-detect</option>';
+                for (var i = 0; i < runtime.models.length; i++) {
+                    var opt = document.createElement('option');
+                    opt.value = runtime.models[i];
+                    opt.textContent = runtime.models[i];
+                    modelPicker.appendChild(opt);
+                }
+            } else {
+                statusEl.textContent = 'Not detected';
+                statusEl.className = 'settings-value offline';
+            }
+        }
+
+        // Load analyzer config
+        if (window.openloops.getAnalyzerConfig) {
+            var config = await window.openloops.getAnalyzerConfig();
+            document.getElementById('settingsRoutingPolicy').value = config.routingPolicy || 'none';
+            var cloudToggle = document.getElementById('settingsCloudToggle');
+            if (config.cloud && config.cloud.enabled) {
+                cloudToggle.classList.add('on');
+            } else {
+                cloudToggle.classList.remove('on');
+            }
+            if (config.cloud && config.cloud.provider) {
+                document.getElementById('settingsCloudProvider').value = config.cloud.provider;
+            }
+            if (config.cloud && config.cloud.model) {
+                document.getElementById('settingsCloudModel').value = config.cloud.model;
+            }
+            if (config.local && config.local.model) {
+                document.getElementById('settingsModelPicker').value = config.local.model;
+            }
+        }
+
+        // Load queue status
+        if (window.openloops.getAnalyzerStatus) {
+            analyzerStatus = await window.openloops.getAnalyzerStatus();
+            document.getElementById('queueAnalyzed').textContent = analyzerStatus.analyzed || 0;
+            document.getElementById('queuePending').textContent = analyzerStatus.pending || 0;
+            document.getElementById('queueFailed').textContent = analyzerStatus.failed || 0;
+        }
+    } catch (err) {
+        console.error('Failed to load settings:', err);
     }
 }
 

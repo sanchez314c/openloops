@@ -46,6 +46,8 @@ export interface Session {
   messageCount: number;
   /** First message timestamp. */
   firstActivity: string;
+  /** Analysis result from Tier 1/2 LLM analyzer. Present only when analyzed. */
+  analysis?: AnalysisRecord;
 }
 
 /** Orphan classification for Tier-0 detection. */
@@ -213,4 +215,127 @@ export interface ActivityEvent {
   /** For activity-shifted: the previously active session. */
   previousSession?: { tool: AgentTool; sessionId: string };
   timestamp: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — Analyzer types
+// ---------------------------------------------------------------------------
+
+/** Provider routing policy for the analyzer. */
+export type AnalyzerRoutingPolicy = 'none' | 'local' | 'cloud' | 'local-first';
+
+/** Valid analysis status verdicts. */
+export type StatusVerdict = 'open' | 'resolved' | 'abandoned' | 'forked_into';
+
+/** Analyzer provider configuration. */
+export interface AnalyzerConfig {
+  /** Provider routing policy. Default 'none'. */
+  routingPolicy: AnalyzerRoutingPolicy;
+  /** Ollama / local LLM settings. */
+  local: {
+    /** Base URL for Ollama API. Default 'http://127.0.0.1:11434'. */
+    baseUrl: string;
+    /** Model name. Auto-picked from installed if not set. */
+    model: string | null;
+    /** Request timeout in ms. Default 120000. */
+    timeoutMs: number;
+  };
+  /** Cloud BYOK provider settings. OFF by default -- privacy is the product stance. */
+  cloud: {
+    /** Whether cloud is enabled. Default false. */
+    enabled: boolean;
+    /** Provider type. */
+    provider: 'anthropic' | 'openai-compatible';
+    /** Model name. */
+    model: string | null;
+    /** API base URL (for openai-compatible). */
+    baseUrl: string | null;
+    /** Request timeout in ms. Default 60000. */
+    timeoutMs: number;
+    /** API key. Read from 0600 config file, NEVER logged. */
+    apiKey: string | null;
+  };
+  /** Maximum digest size in characters (~tokens). Default 4000. */
+  maxDigestChars: number;
+  /** Max concurrent analyzer requests. Default 1. */
+  concurrency: number;
+  /** Rate limit: max requests per minute. Default 10. */
+  maxRequestsPerMinute: number;
+}
+
+/** Default analyzer configuration. Cloud OFF by default. */
+export const DEFAULT_ANALYZER_CONFIG: AnalyzerConfig = {
+  routingPolicy: 'none',
+  local: {
+    baseUrl: 'http://127.0.0.1:11434',
+    model: null,
+    timeoutMs: 120_000,
+  },
+  cloud: {
+    enabled: false,
+    provider: 'anthropic',
+    model: null,
+    baseUrl: null,
+    timeoutMs: 60_000,
+    apiKey: null,
+  },
+  maxDigestChars: 4000,
+  concurrency: 1,
+  maxRequestsPerMinute: 10,
+};
+
+/** Structured digest for a session -- LLM-ready input. */
+export interface SessionDigest {
+  tool: AgentTool;
+  sessionId: string;
+  projectSlug: string;
+  goalSeed: string | null;
+  /** Ordered user messages (truncated). */
+  userMessages: string[];
+  /** Tool call names used in the session. */
+  toolCalls: string[];
+  /** File paths touched in the session. */
+  filesTouched: string[];
+  /** Time range of session activity. */
+  timeRange: { first: string; last: string };
+  /** Total message count. */
+  messageCount: number;
+  /** Whether this is a full-depth digest or metadata-only. */
+  depth: 'full' | 'metadata';
+}
+
+/** Strict analysis result from LLM -- the output contract. */
+export interface AnalysisResult {
+  refined_goal: string;
+  loop_title: string;
+  status_verdict: StatusVerdict;
+  confidence: number;
+  next_steps: string[];
+  tangent_summary: string;
+}
+
+/** Persisted analysis record from the database. */
+export interface AnalysisRecord {
+  tool: AgentTool;
+  sessionId: string;
+  refinedGoal: string;
+  loopTitle: string;
+  statusVerdict: StatusVerdict;
+  confidence: number;
+  nextSteps: string[];
+  tangentSummary: string;
+  analyzedAt: string;
+  analysisFailed: boolean;
+  failureReason: string | null;
+}
+
+/** Analyzer queue status for UI display. */
+export interface AnalyzerStatus {
+  analyzed: number;
+  pending: number;
+  failed: number;
+  isRunning: boolean;
+  lastAnalyzedAt: string | null;
+  provider: string | null;
+  model: string | null;
 }

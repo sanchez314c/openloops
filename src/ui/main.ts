@@ -9,9 +9,9 @@ import { app, BrowserWindow, ipcMain, Tray, Menu, shell, nativeImage, Notificati
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
-import type { LoopsConfig, DateRangeQuery, AgentTool, LoopStateValue, NudgeDecision, NudgeConfig, NudgeRequest } from '../types.js';
+import type { LoopsConfig, DateRangeQuery, AgentTool, LoopStateValue, NudgeDecision, NudgeConfig, NudgeRequest, AnalyzerConfig } from '../types.js';
 import { resolveConfig } from '../config.js';
-import { loadNudgeConfig } from '../config.js';
+import { loadNudgeConfig, loadAnalyzerConfig, saveAnalyzerConfig, loadAnalyzerApiKey, saveAnalyzerApiKey } from '../config.js';
 import { Indexer, type IndexerCallback } from '../engine/indexer.js';
 import { querySessions, getSession, getSessionCount, getSessionCountByTool } from '../engine/query.js';
 import { detectOrphans } from '../engine/orphan.js';
@@ -24,6 +24,8 @@ import type { ClassifierConfig } from '../engine/classifier.js';
 import { evaluateNudge, generateHandoffNote } from '../engine/nudge-evaluator.js';
 import type { EvalLoop, ActivityLocus, EvalState } from '../engine/nudge-evaluator.js';
 import { SessionActivityMonitor } from '../engine/activity-monitor.js';
+import { AnalyzerService } from '../engine/analyzer.js';
+import { detectOllamaRuntime } from '../engine/llm/routing.js';
 import { IPC_CHANNELS } from './ipc-channels.js';
 
 // ESM __dirname equivalent
@@ -120,6 +122,9 @@ let classifierConfig: ClassifierConfig;
 let activityMonitor: SessionActivityMonitor | null = null;
 let nudgeConfig: NudgeConfig;
 let activeNudgeId: number | null = null;
+let analyzerConfig: AnalyzerConfig;
+let analyzerService: AnalyzerService | null = null;
+let analyzerInterval: ReturnType<typeof setInterval> | null = null;
 
 // ------------------------------------------------------------------
 // Single instance lock
@@ -535,6 +540,37 @@ function startNudgeDaemon(): void {
 }
 
 // ------------------------------------------------------------------
+// Analyzer daemon
+// ------------------------------------------------------------------
+async function startAnalyzerDaemon(): Promise<void> {
+  analyzerConfig = loadAnalyzerConfig();
+  // Merge API key from separate key file
+  const apiKey = loadAnalyzerApiKey();
+  if (apiKey) {
+    analyzerConfig.cloud.apiKey = apiKey;
+  }
+
+  if (!db) return;
+
+  analyzerService = new AnalyzerService(db, config, analyzerConfig);
+
+  // Initialize provider (non-blocking -- if no provider, analyzer just won't run)
+  const hasProvider = await analyzerService.initialize();
+  if (hasProvider) {
+    console.log('[OpenLoops] Analyzer initialized with provider');
+  }
+
+  // Background analysis every 5 minutes (if provider available)
+  analyzerInterval = setInterval(() => {
+    if (analyzerService && !analyzerService.isRunning()) {
+      analyzerService.processQueue(5).catch((err) => {
+        console.error('[OpenLoops] Background analysis failed:', err);
+      });
+    }
+  }, 300_000);
+}
+
+// ------------------------------------------------------------------
 // IPC handlers
 // ------------------------------------------------------------------
 function wireIpcHandlers(): void {
@@ -868,6 +904,87 @@ function wireIpcHandlers(): void {
     return getNudgeHistory(db, maxEntries);
   });
 
+  // Analyzer: status
+  ipcMain.handle(IPC_CHANNELS.ANALYZER_STATUS, async (event) => {
+    verifySender(event);
+    if (!analyzerService) {
+      return { analyzed: 0, pending: 0, failed: 0, isRunning: false, lastAnalyzedAt: null, provider: null, model: null };
+    }
+    return analyzerService.getStatus();
+  });
+
+  // Analyzer: run
+  ipcMain.handle(IPC_CHANNELS.ANALYZER_RUN, async (event, limit?: number) => {
+    verifySender(event);
+    if (!analyzerService) throw new Error('Analyzer not initialized');
+    const maxLimit = (typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0) ? Math.min(limit, 50) : 10;
+    return analyzerService.processQueue(maxLimit);
+  });
+
+  // Analyzer: config get
+  ipcMain.handle(IPC_CHANNELS.ANALYZER_CONFIG_GET, async (event) => {
+    verifySender(event);
+    // Return config but strip API key for security
+    const safeConfig = { ...analyzerConfig, cloud: { ...analyzerConfig.cloud, apiKey: analyzerConfig.cloud.apiKey ? '***' : null } };
+    return safeConfig;
+  });
+
+  // Analyzer: config set
+  ipcMain.handle(IPC_CHANNELS.ANALYZER_CONFIG_SET, async (event, partial: Record<string, unknown>) => {
+    verifySender(event);
+    if (!partial || typeof partial !== 'object') throw new Error('Invalid config');
+
+    // Merge updates
+    if (typeof partial['routingPolicy'] === 'string') {
+      const valid = new Set(['none', 'local', 'cloud', 'local-first']);
+      if (valid.has(partial['routingPolicy'])) {
+        analyzerConfig.routingPolicy = partial['routingPolicy'] as AnalyzerConfig['routingPolicy'];
+      }
+    }
+    if (partial['cloud'] && typeof partial['cloud'] === 'object') {
+      const cloud = partial['cloud'] as Record<string, unknown>;
+      if (typeof cloud['enabled'] === 'boolean') {
+        analyzerConfig.cloud.enabled = cloud['enabled'];
+      }
+      if (typeof cloud['provider'] === 'string') {
+        analyzerConfig.cloud.provider = cloud['provider'] as 'anthropic' | 'openai-compatible';
+      }
+      if (typeof cloud['model'] === 'string') {
+        analyzerConfig.cloud.model = cloud['model'];
+      }
+    }
+    if (partial['local'] && typeof partial['local'] === 'object') {
+      const local = partial['local'] as Record<string, unknown>;
+      if (typeof local['model'] === 'string') {
+        analyzerConfig.local.model = local['model'];
+      }
+    }
+
+    // Handle API key separately (stored in separate 0600 file)
+    if (partial['cloud'] && typeof partial['cloud'] === 'object') {
+      const cloud = partial['cloud'] as Record<string, unknown>;
+      if (typeof cloud['apiKey'] === 'string' && cloud['apiKey'].length > 0) {
+        saveAnalyzerApiKey(cloud['apiKey']);
+        analyzerConfig.cloud.apiKey = cloud['apiKey'];
+      }
+    }
+
+    // Save config (without API key)
+    saveAnalyzerConfig(analyzerConfig);
+
+    // Re-initialize analyzer with new config
+    if (db && analyzerService) {
+      analyzerService = new AnalyzerService(db, config, analyzerConfig);
+      await analyzerService.initialize();
+    }
+  });
+
+  // Analyzer: detect local runtime
+  ipcMain.handle(IPC_CHANNELS.ANALYZER_DETECT_LOCAL, async (event) => {
+    verifySender(event);
+    return detectOllamaRuntime(analyzerConfig.local.baseUrl);
+  });
+
   // Classifier: split sessions -- wired to user config (Finding 5)
   ipcMain.handle(IPC_CHANNELS.CLASSIFIER_SPLIT, async (event, range: DateRangeQuery) => {
     verifySender(event);
@@ -904,6 +1021,9 @@ app.whenReady().then(() => {
       setupTray();
       startBackgroundIndexer();
       startNudgeDaemon();
+      startAnalyzerDaemon().catch((err) => {
+        console.error('[OpenLoops] Analyzer daemon start failed:', err);
+      });
     } catch (err) {
       console.error('[OpenLoops] Initialization failed:', err);
     }
@@ -928,6 +1048,14 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  if (analyzerInterval) {
+    clearInterval(analyzerInterval);
+    analyzerInterval = null;
+  }
+  if (analyzerService) {
+    analyzerService.stop();
+    analyzerService = null;
+  }
   if (nudgeInterval) {
     clearInterval(nudgeInterval);
     nudgeInterval = null;

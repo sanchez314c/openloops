@@ -311,7 +311,7 @@ describe('v2 to v3 migration', () => {
     const versionRow = migratedDb.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(versionRow.value).toBe('5');
+    expect(versionRow.value).toBe('6');
 
     // Verify session data preserved
     const sessionRow = migratedDb.prepare(
@@ -352,6 +352,6 @@ describe('v2 to v3 migration', () => {
     const row = db
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string };
-    expect(row.value).toBe('5');
+    expect(row.value).toBe('6');
   });
 });

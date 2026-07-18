@@ -39,6 +39,13 @@ export const IPC_CHANNELS = {
   NUDGE_CONFIG_GET: 'nudge:config-get',
   NUDGE_HISTORY: 'nudge:history',
 
+  // Analyzer
+  ANALYZER_STATUS: 'analyzer:status',
+  ANALYZER_RUN: 'analyzer:run',
+  ANALYZER_CONFIG_GET: 'analyzer:config-get',
+  ANALYZER_CONFIG_SET: 'analyzer:config-set',
+  ANALYZER_DETECT_LOCAL: 'analyzer:detect-local',
+
   // Events (main -> renderer)
   INDEXER_EVENT: 'indexer:event',
   NUDGE_FIRE: 'nudge:fire',

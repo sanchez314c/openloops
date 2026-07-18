@@ -22,6 +22,9 @@
             <div class="spacer"></div>
             <div class="title-bar-controls">
                 <div class="title-bar-actions">
+                    <button class="title-bar-action" id="settings-btn" title="Analyzer Settings">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    </button>
                     <button class="title-bar-action" id="about-btn" title="About">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                     </button>
@@ -141,7 +144,7 @@
                 <span id="statusItems">0 sessions</span>
             </div>
             <div class="status-right">
-                <span class="app-version">v0.3.0</span>
+                <span class="app-version">v0.4.0</span>
             </div>
         </div>
 
@@ -170,6 +173,89 @@
             </div>
         </div>
 
+        <!-- Settings Panel -->
+        <div class="settings-overlay" id="settingsOverlay">
+            <div class="settings-panel">
+                <button class="settings-close-btn" id="settingsCloseBtn">&#x2715;</button>
+                <div class="settings-title">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    Analyzer Settings
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">Local Runtime (Ollama)</div>
+                    <div class="settings-row">
+                        <span class="settings-label">Status</span>
+                        <span class="settings-value" id="settingsLocalStatus">Detecting...</span>
+                    </div>
+                    <div class="settings-row">
+                        <span class="settings-label">Model</span>
+                        <select class="settings-select" id="settingsModelPicker">
+                            <option value="">Auto-detect</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">Routing Policy</div>
+                    <div class="settings-row">
+                        <span class="settings-label">
+                            Provider
+                            <span class="hint">none = Tier-0 only (no LLM)</span>
+                        </span>
+                        <select class="settings-select" id="settingsRoutingPolicy">
+                            <option value="none">None</option>
+                            <option value="local">Local (Ollama)</option>
+                            <option value="cloud">Cloud (BYOK)</option>
+                            <option value="local-first">Local-first</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">Cloud Provider (BYOK)</div>
+                    <div class="settings-row">
+                        <span class="settings-label">Enable cloud</span>
+                        <button class="settings-toggle" id="settingsCloudToggle"></button>
+                    </div>
+                    <div class="settings-row">
+                        <span class="settings-label">Provider</span>
+                        <select class="settings-select" id="settingsCloudProvider">
+                            <option value="anthropic">Anthropic</option>
+                            <option value="openai-compatible">OpenAI-compatible</option>
+                        </select>
+                    </div>
+                    <div class="settings-row">
+                        <span class="settings-label">API Key</span>
+                        <input type="password" class="settings-input" id="settingsApiKey" placeholder="sk-...">
+                    </div>
+                    <div class="settings-row">
+                        <span class="settings-label">Model</span>
+                        <input type="text" class="settings-input" id="settingsCloudModel" placeholder="claude-sonnet-4-20250514">
+                    </div>
+                </div>
+
+                <div class="settings-section">
+                    <div class="settings-section-title">Queue Status</div>
+                    <div class="queue-status" id="queueStatus">
+                        <div class="queue-stat">
+                            <span class="queue-stat-value" id="queueAnalyzed">0</span>
+                            <span class="queue-stat-label">Analyzed</span>
+                        </div>
+                        <div class="queue-stat">
+                            <span class="queue-stat-value pending" id="queuePending">0</span>
+                            <span class="queue-stat-label">Pending</span>
+                        </div>
+                        <div class="queue-stat">
+                            <span class="queue-stat-value failed" id="queueFailed">0</span>
+                            <span class="queue-stat-label">Failed</span>
+                        </div>
+                    </div>
+                    <button class="settings-action-btn" id="settingsRunAnalyzer">Run Analyzer Now</button>
+                </div>
+            </div>
+        </div>
+
         <!-- About Modal -->
         <div class="about-overlay" id="aboutOverlay">
             <div class="about-modal">
@@ -179,7 +265,7 @@
                     <path d="M12 6v6l4 2"/>
                 </svg>
                 <h2 class="about-app-name">OpenLoops</h2>
-                <div class="about-version">v0.3.0</div>
+                <div class="about-version">v0.4.0</div>
                 <div class="about-desc">Mission control for agentic coding. Local, read-only observer for CLI-agent sessions.</div>
                 <div class="about-license">MIT License | Jason Paul Michaels</div>
                 <a class="about-github-badge" id="aboutGithubLink" href="#">

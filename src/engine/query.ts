@@ -8,6 +8,7 @@
 
 import type Database from 'better-sqlite3';
 import type { Session, TodoItem, TodoSnapshot, DateRangeQuery, DatePreset, LoopsConfig } from '../types.js';
+import { getAnalysesBulk, getAnalysis } from './schema.js';
 
 interface SessionRow {
   session_id: string; tool: string; project_path: string; project_slug: string;
@@ -55,6 +56,7 @@ export function querySessions(db: Database.Database, range: DateRangeQuery, conf
 
   const keys = rows.map(r => ({ tool: r.tool, sessionId: r.session_id }));
   const todosMap = loadTodosForSessions(db, keys);
+  const analysisMap = getAnalysesBulk(db, keys);
   const now = Date.now();
 
   return rows.map(row => {
@@ -63,7 +65,7 @@ export function querySessions(db: Database.Database, range: DateRangeQuery, conf
 
     // Distinguish empty-vs-absent: todo_snapshot_ts is set when replaceTodos
     // was called (even with an empty array). If it's set but no todo rows
-    // exist, the agent explicitly cleared all todos — return empty snapshot.
+    // exist, the agent explicitly cleared all todos -- return empty snapshot.
     let latestTodos: TodoSnapshot | null;
     if (todos) {
       latestTodos = todos;
@@ -75,13 +77,20 @@ export function querySessions(db: Database.Database, range: DateRangeQuery, conf
       latestTodos = null;
     }
 
-    return {
+    const session: Session = {
       sessionId: row.session_id, tool: row.tool as Session['tool'],
       projectPath: row.project_path, projectSlug: row.project_slug,
       filePath: row.file_path, lastActivity: row.last_activity,
       live: ageMin <= config.livenessThresholdMinutes, goalSeed: row.goal_seed,
       latestTodos, messageCount: row.message_count, firstActivity: row.first_activity,
     };
+
+    const analysis = analysisMap.get(todoKey(row.tool, row.session_id));
+    if (analysis) {
+      session.analysis = analysis;
+    }
+
+    return session;
   });
 }
 
@@ -95,18 +104,27 @@ export function queryLoops(db: Database.Database, range: DateRangeQuery, config:
 
   const keys = rows.map(r => ({ tool: r.tool, sessionId: r.session_id }));
   const todosMap = loadTodosForSessions(db, keys);
+  const analysisMap = getAnalysesBulk(db, keys);
   const now = Date.now();
 
   return rows.map(row => {
     const todos = todosMap.get(todoKey(row.tool, row.session_id));
     const ageMin = (now - new Date(row.last_activity).getTime()) / 60_000;
-    return {
+
+    const session: Session = {
       sessionId: row.session_id, tool: row.tool as Session['tool'],
       projectPath: row.project_path, projectSlug: row.project_slug,
       filePath: row.file_path, lastActivity: row.last_activity,
       live: ageMin <= config.livenessThresholdMinutes, goalSeed: row.goal_seed,
       latestTodos: todos ?? null, messageCount: row.message_count, firstActivity: row.first_activity,
     };
+
+    const analysis = analysisMap.get(todoKey(row.tool, row.session_id));
+    if (analysis) {
+      session.analysis = analysis;
+    }
+
+    return session;
   });
 }
 
@@ -157,13 +175,21 @@ export function getSession(db: Database.Database, tool: string, sessionId: strin
     latestTodos = null;
   }
 
-  return {
+  const session: Session = {
     sessionId: row.session_id, tool: row.tool as Session['tool'],
     projectPath: row.project_path, projectSlug: row.project_slug,
     filePath: row.file_path, lastActivity: row.last_activity,
     live: ageMin <= config.livenessThresholdMinutes, goalSeed: row.goal_seed,
     latestTodos, messageCount: row.message_count, firstActivity: row.first_activity,
   };
+
+  // Attach analysis if present
+  const analysis = getAnalysis(db, row.tool, row.session_id);
+  if (analysis) {
+    session.analysis = analysis;
+  }
+
+  return session;
 }
 
 export function getSessionCount(db: Database.Database): number {

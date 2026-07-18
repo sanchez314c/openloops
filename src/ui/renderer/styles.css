@@ -1160,3 +1160,332 @@ button, input, select, a, .nav-item, .action-btn, .preset-btn, .toggle-automated
     color: var(--accent-blue);
     border-color: rgba(6,182,212,0.3);
 }
+
+/* ── Analyzed Badge ─────────────────────────────────────────────── */
+.analyzed-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 9px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: rgba(139, 92, 246, 0.12);
+    color: var(--accent-purple);
+    cursor: help;
+    flex-shrink: 0;
+}
+.analyzed-badge svg {
+    width: 10px;
+    height: 10px;
+}
+
+.goal-seed.analyzed {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+/* Next steps in brief panel */
+.next-steps-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    counter-reset: step;
+}
+.next-step-item {
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    margin-bottom: 2px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+.next-step-item::before {
+    counter-increment: step;
+    content: counter(step);
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--accent-teal-dim);
+    color: var(--accent-teal);
+    font-size: 10px;
+    font-weight: 600;
+}
+
+/* Tangent summary in brief */
+.tangent-summary {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-style: italic;
+    padding: 8px 12px;
+    background: rgba(245, 158, 11, 0.06);
+    border-left: 2px solid var(--warning);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+/* Status verdict badge */
+.verdict-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.verdict-badge.open { background: rgba(6, 182, 212, 0.12); color: var(--accent-blue); }
+.verdict-badge.resolved { background: rgba(16, 185, 129, 0.12); color: var(--success); }
+.verdict-badge.abandoned { background: rgba(92, 92, 106, 0.15); color: var(--text-muted); }
+.verdict-badge.forked_into { background: rgba(139, 92, 246, 0.12); color: var(--accent-purple); }
+
+/* Suggest-resolve affordance */
+.suggest-resolve {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    margin-top: 6px;
+    background: rgba(16, 185, 129, 0.06);
+    border: 1px dashed rgba(16, 185, 129, 0.3);
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    color: var(--success);
+}
+.suggest-resolve button {
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    background: rgba(16, 185, 129, 0.1);
+    color: var(--success);
+    transition: all var(--transition-fast);
+}
+.suggest-resolve button:hover {
+    background: rgba(16, 185, 129, 0.2);
+}
+
+/* ── Settings Panel ─────────────────────────────────────────────── */
+.settings-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(10,11,14,0.94);
+    backdrop-filter: blur(10px);
+    z-index: 999;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    animation: fadeIn 200ms ease;
+}
+.settings-overlay.active { display: flex; }
+
+.settings-panel {
+    background: linear-gradient(145deg, #141518, #18191c);
+    border: 1px solid rgba(255,255,255,0.05);
+    border-radius: 14px;
+    padding: 24px 28px;
+    width: 420px;
+    max-width: 90vw;
+    max-height: 80vh;
+    overflow-y: auto;
+    position: relative;
+    box-shadow: var(--shadow-xl);
+}
+.settings-panel::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
+    pointer-events: none;
+}
+
+.settings-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text-heading);
+    margin: 0 0 20px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.settings-title svg { color: var(--accent-teal); }
+
+.settings-close-btn {
+    position: absolute;
+    top: 12px; right: 12px;
+    width: 28px; height: 28px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.06);
+    border: none;
+    color: #5c5c6a;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    transition: all 150ms ease;
+    z-index: 1;
+}
+.settings-close-btn:hover { background: #ef4444; color: #fff; }
+
+.settings-section {
+    margin-bottom: 20px;
+}
+.settings-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 10px;
+}
+
+.settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.settings-row:last-child { border-bottom: none; }
+
+.settings-label {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+.settings-label .hint {
+    display: block;
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 2px;
+}
+
+.settings-value {
+    font-size: 13px;
+    color: var(--accent-teal);
+    font-family: 'SF Mono', 'Fira Code', monospace;
+}
+.settings-value.offline { color: var(--text-dim); }
+.settings-value.available { color: var(--success); }
+
+.settings-select {
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-size: 12px;
+    cursor: pointer;
+    outline: none;
+}
+.settings-select:focus {
+    border-color: var(--accent-teal);
+}
+
+.settings-toggle {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    background: var(--border-subtle);
+    border-radius: 10px;
+    border: none;
+    cursor: pointer;
+    transition: background 0.2s ease;
+    padding: 0;
+}
+.settings-toggle.on {
+    background: var(--accent-teal);
+}
+.settings-toggle::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 0.2s ease;
+}
+.settings-toggle.on::after {
+    transform: translateX(16px);
+}
+
+.settings-input {
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: 'SF Mono', 'Fira Code', monospace;
+    width: 180px;
+    outline: none;
+}
+.settings-input:focus {
+    border-color: var(--accent-teal);
+}
+.settings-input[type="password"] {
+    letter-spacing: 2px;
+}
+
+.queue-status {
+    display: flex;
+    gap: 16px;
+    padding: 10px;
+    background: var(--bg-void);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+}
+.queue-stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+}
+.queue-stat-value {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--accent-teal);
+}
+.queue-stat-label {
+    font-size: 10px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+}
+.queue-stat-value.pending { color: var(--warning); }
+.queue-stat-value.failed { color: var(--error); }
+
+.settings-action-btn {
+    padding: 8px 16px;
+    border-radius: var(--radius-button);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--accent-teal);
+    background: var(--accent-teal-dim);
+    color: var(--accent-teal);
+    transition: all var(--transition-fast);
+    width: 100%;
+    margin-top: 8px;
+}
+.settings-action-btn:hover {
+    background: rgba(20,184,166,0.2);
+}
+.settings-action-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}

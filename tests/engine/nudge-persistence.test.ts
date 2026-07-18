@@ -64,7 +64,7 @@ describe('nudge_history table', () => {
     const row = db.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(row.value).toBe('5');
+    expect(row.value).toBe('6');
   });
 
   it('has indexes on fired_at and (tool, session_id)', () => {
@@ -338,7 +338,7 @@ describe('schema v3 to v4 migration', () => {
     const ver = migrated.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(ver.value).toBe('5');
+    expect(ver.value).toBe('6');
 
     // Verify nudge_history table exists
     const table = migrated.prepare(
@@ -413,7 +413,7 @@ describe('schema v3 to v4 migration', () => {
     const ver = migrated.prepare(
       "SELECT value FROM schema_meta WHERE key = 'schema_version'"
     ).get() as { value: string };
-    expect(ver.value).toBe('5');
+    expect(ver.value).toBe('6');
 
     // Both tables should exist
     const tables = migrated.prepare(

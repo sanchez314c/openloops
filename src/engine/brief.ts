@@ -48,6 +48,10 @@ export interface ResumptionBrief {
   messageCount: number;
   resumeCommands: ResumeCommand[];
   briefText: string;
+  /** Analysis-derived fields (present only when session has been analyzed). */
+  refinedGoal?: string;
+  nextSteps?: string[];
+  tangentSummary?: string;
 }
 
 /** Format a duration in milliseconds to human-readable idle time. */
@@ -126,6 +130,17 @@ export function generateBrief(session: Session): ResumptionBrief {
     briefText: '', // filled below
   };
 
+  // Attach analysis-derived fields if available
+  if (session.analysis && !session.analysis.analysisFailed) {
+    brief.refinedGoal = session.analysis.refinedGoal;
+    if (session.analysis.nextSteps.length > 0) {
+      brief.nextSteps = session.analysis.nextSteps;
+    }
+    if (session.analysis.tangentSummary) {
+      brief.tangentSummary = session.analysis.tangentSummary;
+    }
+  }
+
   brief.briefText = formatBriefText(brief);
   return brief;
 }
@@ -136,7 +151,14 @@ export function formatBriefText(brief: ResumptionBrief): string {
 
   lines.push(`# Resumption Brief -- ${brief.projectSlug}`);
   lines.push('');
-  lines.push(`Goal: ${brief.goalSeed ?? 'No goal seed captured'}`);
+  if (brief.refinedGoal) {
+    lines.push(`Goal: ${brief.refinedGoal}`);
+    if (brief.goalSeed) {
+      lines.push(`Original goal seed: ${brief.goalSeed}`);
+    }
+  } else {
+    lines.push(`Goal: ${brief.goalSeed ?? 'No goal seed captured'}`);
+  }
 
   if (brief.incompleteTodos.length > 0) {
     lines.push('');
@@ -153,6 +175,20 @@ export function formatBriefText(brief: ResumptionBrief): string {
     for (const todo of brief.completedTodos) {
       lines.push(`- [DONE] ${todo.content}`);
     }
+  }
+
+  if (brief.nextSteps && brief.nextSteps.length > 0) {
+    lines.push('');
+    lines.push('## Next Steps');
+    for (const step of brief.nextSteps) {
+      lines.push(`- ${step}`);
+    }
+  }
+
+  if (brief.tangentSummary) {
+    lines.push('');
+    lines.push('## Tangent/Drift');
+    lines.push(brief.tangentSummary);
   }
 
   lines.push('');
