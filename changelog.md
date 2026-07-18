@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.4.0 (2026-07-17)
+
+### Added (Phase 4 -- Tier-1/2 LLM Analyzer Layer)
+
+**Digest Generator (engine, no LLM):**
+- `generateDigest`: per-session structured digest from index + targeted transcript re-read
+- Claude sessions: full-depth JSONL re-read extracting user messages (up to 20, truncated), tool-call names, file paths from Read/Write/Edit inputs, timestamps
+- Codex/opencode: metadata-only digests from indexed data (no fake depth)
+- `digestToPromptText`: deterministic string builder for LLM input
+- Configurable maxDigestChars budget (default 4000)
+
+**LLM Provider Abstraction (engine/llm):**
+- `LLMProvider` interface: `isAvailable()`, `analyze(digestText)`
+- `OllamaProvider`: local Ollama at configurable URL, `/api/generate` with JSON format, `autoPickModel` tiered scoring (instruct/nothink preferred, 4-14B sweet spot, qwen3/gemma3/llama3 families)
+- `CloudProvider`: Anthropic Messages API + OpenAI-compatible chat completions, API key masking in all error paths
+- `resolveProvider`: routing policy (none/local/cloud/local-first), `detectOllamaRuntime` for UI
+- Strict output contract: `{refined_goal, loop_title, status_verdict, confidence, next_steps, tangent_summary}` with hard shape/enum/bounds validation
+- One retry with repair prompt on invalid JSON; invalid twice marks analysis_failed
+
+**Analyzer Service (engine):**
+- `AnalyzerService`: background queue processing un-analyzed sessions
+- Rate limiting (configurable maxRequestsPerMinute), stoppable, provider initialization
+- Digest + analysis persisted in SQLite; double-validates LLM output
+- 5-minute background cycle in Electron main process
+
+**Schema v6 (additive from v5):**
+- `session_digests` table: tool, session_id, content_offset, digest JSON, generated_at
+- `analysis_results` table: refined_goal, loop_title, status_verdict, confidence, next_steps JSON, tangent_summary, analysis_failed, failure_reason
+- CHECK constraints on verdict enum and confidence range
+- All migration paths: v5->v6, v4->v6, v3->v6, v2->v6
+
+**Configuration:**
+- `~/.config/openloops/analyzer.json`: routing policy, local/cloud provider settings, rate limits
+- `~/.config/openloops/analyzer-key.json`: API keys stored separately with 0600 permissions
+- Field-level validation matching existing nudge config pattern
+- Cloud OFF by default -- privacy is the product stance
+
+**Progressive UI:**
+- Analysis data joined in querySessions/queryLoops/getSession (backward compatible)
+- Board: analyzed loops show refined goal with "analyzed" badge + tooltip of original seed
+- Verdict badges (open/resolved/abandoned/forked_into) on session cards
+- Suggest-resolve affordance for LLM-resolved loops (manual confirmation, no auto-resolve)
+- Brief panel: next-steps section (numbered), tangent/drift summary, refined goal with original seed
+- Settings panel (gear icon in title bar): local runtime detection, model picker, routing policy selector, cloud enable toggle + masked key entry, queue status (analyzed/pending/failed), "Run Analyzer Now" button
+- 5 new IPC channels (analyzer:status/run/config-get/config-set/detect-local), all sender-verified
+
+**Tier-0 backward compatibility:**
+- All existing functionality unchanged with provider=none (default)
+- Analysis fields are optional on Session type; undefined when not analyzed
+
+### Changed
+- Schema version 5 -> 6 (additive, non-breaking)
+- Version bumped to 0.4.0
+- ResumptionBrief extended with refinedGoal, nextSteps, tangentSummary fields
+- formatBriefText includes Next Steps and Tangent/Drift sections when available
+
+### Tests
+- 137 new tests (638 total, all passing)
+- p4-schema-migration.test.ts: 34 tests (v6 migration paths, digest/analysis CRUD, validation, counts)
+- p4-digest.test.ts: 29 tests (Claude full-depth, Codex/opencode metadata, digestToPromptText, edge cases)
+- p4-llm-providers.test.ts: 49 tests (validateAnalysisResult, OllamaProvider/CloudProvider against HTTP stubs, routing policy table, zero real network)
+- p4-analyzer.test.ts: 25 tests (processQueue, analyzeSession, rate limiting, stop, getStatus, edge cases)
+- Coverage: 85.09% stmts, 85.99% branches, 91.30% functions
+
 ## 0.3.1 (2026-07-17)
 
 ### Fixed (Phase 3 Audit Round -- 15 findings from GLM+GPT blind reviews)

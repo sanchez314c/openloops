@@ -4,9 +4,9 @@ Mission control for agentic coding. Local, read-only observer for CLI-agent sess
 
 ## Status
 
-Phase 3: Drift-nudge daemon -- the feature that makes OpenLoops an active copilot instead of a dashboard. Watches where your activity is happening and nudges you when an urgent-marked loop sits idle too long.
+Phase 4: Tier-1/2 LLM analyzer -- sessions get structured digests that local (Ollama) or cloud (BYOK) LLMs analyze for refined goals, status verdicts, next steps, and tangent detection. Privacy-first: cloud OFF by default, transcripts never leave the machine unless you enable BYOK. Analyzed loops sharpen in place on the board.
 
-Phase 2 board UI and Phase 1 CLI (`loops scan`, `loops watch`) work unchanged.
+Phase 3 drift-nudge daemon, Phase 2 board UI, and Phase 1 CLI (`loops scan`, `loops watch`) work unchanged.
 
 ## What it does
 
@@ -52,6 +52,7 @@ Opens the Electron board with:
 - Native OS notification on nudge (click focuses board)
 - Do-not-disturb toggle in system tray
 - System tray icon with open-loop badge count
+- **LLM analyzer**: Tier-1 (local Ollama) / Tier-2 (BYOK cloud) analysis sharpens loop goals, detects status (open/resolved/abandoned/forked), suggests next steps. Settings panel (gear icon) for provider config and queue monitoring
 
 ### CLI
 
@@ -87,7 +88,10 @@ npx loops watch
 - **Activity monitor** -- event-emitting watcher service tracking which session is active
 - **Nudge evaluator** -- pure-function decision engine (urgent+idle+activity-elsewhere, cooldowns, rate limits, DND)
 - **Nudge persistence** -- nudge history table for cooldown survival across restarts and future analytics
-- **Electron UI** -- frameless transparent board, typed IPC, contextIsolation, nudge banner
+- **Digest generator** -- compact structured session digests (full-depth for Claude, metadata for Codex/opencode)
+- **LLM providers** -- Ollama (local, auto-model-pick), BYOK cloud (Anthropic + OpenAI-compatible), routing policy
+- **Analyzer service** -- background queue, rate-limited, strict output contract validation with retry
+- **Electron UI** -- frameless transparent board, typed IPC, contextIsolation, nudge banner, analyzer settings panel
 - **Read-only guarantee** -- structurally enforced; session stores are never written to
 
 ## Configuration
@@ -118,6 +122,31 @@ Nudge thresholds can be customized at `~/.config/openloops/nudge.json`:
 ```
 
 All fields optional -- missing fields use the defaults shown above. DND can also be toggled from the system tray.
+
+Analyzer settings at `~/.config/openloops/analyzer.json`:
+
+```json
+{
+  "routingPolicy": "local",
+  "local": {
+    "baseUrl": "http://127.0.0.1:11434",
+    "model": null,
+    "timeoutMs": 120000
+  },
+  "cloud": {
+    "enabled": false,
+    "provider": "anthropic",
+    "model": null,
+    "baseUrl": null,
+    "timeoutMs": 60000
+  },
+  "maxDigestChars": 4000,
+  "concurrency": 1,
+  "maxRequestsPerMinute": 10
+}
+```
+
+Routing policies: `none` (default, Tier-0 only), `local` (Ollama), `cloud` (BYOK), `local-first` (Ollama with cloud fallback). Cloud API keys stored separately in `~/.config/openloops/analyzer-key.json` with 0600 permissions. Settings also configurable via the gear icon in the title bar.
 
 ## Dependencies
 
