@@ -9,3 +9,8 @@ coverage/
 .forge/*.log
 .backup-*
 archive/
+.env
+.env.*
+!.env.example
+.venv/
+venv/

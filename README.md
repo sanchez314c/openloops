@@ -1,3 +1,6 @@
+> **IN PROGRESS. USE AT YOUR OWN RISK.**
+> This project is unfinished and changes without notice.
+
 # OpenLoops
 
 Mission control for agentic coding. Local, read-only observer for CLI-agent sessions.
