@@ -14,3 +14,8 @@ archive/
 !.env.example
 .venv/
 venv/
+
+# Local archives, state, and secrets
+.env.local
+.env.*.local
+*.sqlite3-journal
